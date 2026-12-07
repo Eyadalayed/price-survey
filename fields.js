@@ -372,6 +372,37 @@
   // Zones are trusted (strict) when enough anchors found without zones sit in their own zone
   function zonesTrusted(c) { return !!c && c.of >= ZONE.minAnchors && c.ok / c.of >= ZONE.confirm; }
 
-  var api = { extract: extract, border: border, zoneMap: zoneMap, confirmZones: confirmZones, chooseBorder: chooseBorder, zonesTrusted: zonesTrusted };
+  // The unit the tag's price is for: piece, pack, bundle or carton. A layout with "unit": "read" takes the unit word
+  // (units: {unit: [words]}, e.g. "each", "Pack", "Case", "للكرتون") on the tag that is nearest the price; another layout
+  // uses its "unit" if it names one. Returns {unit, from: 'tag' | 'layout' | 'none'} ('none': piece, not known).
+  // read = {lines, fields, tagBorder}. Only a short label counts (at most UNIT_LABEL_WORDS words, the unit word standing
+  // alone): a unit word inside a name or small print ("56PCS", "see on pack") is not the price's unit.
+  var UNIT_LABEL_WORDS = 2;
+  function labelWords(t, H) {
+    var parts = H.normalize(t).split(' ').filter(function (p) { return /[a-zء-ي]/.test(p); });   // '/', '-', '6' are not words
+    return parts.length > UNIT_LABEL_WORDS ? [] : parts.map(function (p) { return p.replace(/^[^a-z0-9ء-ي]+|[^a-z0-9ء-ي]+$/g, ''); });
+  }
+  function priceUnit(L, read, units, H) {
+    var fixed = L && L.unit && L.unit !== 'read' && units && Array.isArray(units[L.unit]) ? { unit: L.unit, from: 'layout' } : { unit: 'piece', from: 'none' };
+    if (!L || L.unit !== 'read' || !units) return fixed;
+    var p = read.fields && read.fields.price && read.fields.price.box, b = read.tagBorder, best = null;
+    var lists = {};
+    Object.keys(units).forEach(function (u) { if (Array.isArray(units[u])) lists[u] = units[u].map(function (w) { return H.normalize(w); }); });
+    (read.lines || []).forEach(function (l) {
+      (l.w || []).forEach(function (w) {
+        var x = (w.b[0] + w.b[2]) / 2, y = (w.b[1] + w.b[3]) / 2;
+        if (b && (x < b[0] - (b[2] - b[0]) * TAG_PAD || x > b[2] + (b[2] - b[0]) * TAG_PAD || y < b[1] - (b[3] - b[1]) * TAG_PAD || y > b[3] + (b[3] - b[1]) * TAG_PAD)) return;
+        var toks = labelWords(w.t, H);
+        Object.keys(lists).forEach(function (u) {
+          if (!toks.some(function (t) { return lists[u].indexOf(t) >= 0; })) return;
+          var d = p ? Math.hypot(x - (p[0] + p[2]) / 2, y - (p[1] + p[3]) / 2) : 0;
+          if (!best || d < best.d) best = { u: u, d: d };
+        });
+      });
+    });
+    return best ? { unit: best.u, from: 'tag' } : fixed;
+  }
+
+  var api = { extract: extract, border: border, zoneMap: zoneMap, confirmZones: confirmZones, chooseBorder: chooseBorder, zonesTrusted: zonesTrusted, priceUnit: priceUnit };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PSFields = api;
 })(typeof window !== 'undefined' ? window : this);

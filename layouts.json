@@ -89,6 +89,44 @@
    }
   }
  },
+ "units": {
+  "about": "Unit words printed next to a price (matched as whole words, case and Arabic letter forms ignored). A layout with \"unit\": \"read\" takes the word nearest its price, \"unit\": \"<unit>\" is fixed; \"prices\": \"all\" shows piece, pack and carton prices together. bundle = شدة (a group of pieces).",
+  "piece": [
+   "each",
+   "ea",
+   "pc",
+   "pcs",
+   "piece",
+   "حبة",
+   "للحبة",
+   "بالحبة"
+  ],
+  "pack": [
+   "pack",
+   "pac",
+   "pkt",
+   "عبوة",
+   "علبة",
+   "بالعلبة",
+   "باكيت"
+  ],
+  "carton": [
+   "case",
+   "car",
+   "ctn",
+   "carton",
+   "كرتون",
+   "للكرتون",
+   "بالكرتون"
+  ],
+  "bundle": [
+   "shada",
+   "bundle",
+   "شدة",
+   "بالشدة",
+   "للشدة"
+  ]
+ },
  "layouts": [
   {
    "id": "SAR-WHITE-219",
@@ -658,7 +696,9 @@
       ]
      }
     ]
-   }
+   },
+   "unit": "read",
+   "promo": true
   },
   {
    "id": "WH-WHITE",
@@ -884,7 +924,8 @@
      ],
      "from": "11 photos"
     }
-   ]
+   ],
+   "unit": "piece"
   },
   {
    "id": "WH-WHITE-UNIT",
@@ -1059,7 +1100,8 @@
      ],
      "from": "11 photos"
     }
-   ]
+   ],
+   "unit": "piece"
   },
   {
    "id": "SR-WHITE-STRIP",
@@ -1267,7 +1309,8 @@
       "date"
      ]
     }
-   ]
+   ],
+   "unit": "read"
   },
   {
    "id": "THEMARI",
@@ -1561,7 +1604,9 @@
      ],
      "from": "3 photos"
     }
-   ]
+   ],
+   "unit": "read",
+   "promo": true
   },
   {
    "id": "YELLOW-EA-PAC-CAR",
@@ -1792,7 +1837,8 @@
      ],
      "from": "4 photos"
     }
-   ]
+   ],
+   "prices": "all"
   },
   {
    "id": "YELLOW-EA-PAC-MID",
@@ -1962,7 +2008,8 @@
       "pack"
      ]
     }
-   ]
+   ],
+   "prices": "all"
   },
   {
    "id": "LULU-SAVERS",
@@ -2185,7 +2232,8 @@
       ]
      }
     ]
-   }
+   },
+   "promo": true
   },
   {
    "id": "HAPPINESS-PURPLE",
@@ -2368,7 +2416,8 @@
      ],
      "fields": []
     }
-   ]
+   ],
+   "promo": true
   },
   {
    "id": "HALA-WHITE",
@@ -2812,7 +2861,9 @@
      ],
      "from": "2 photos"
     }
-   ]
+   ],
+   "unit": "read",
+   "promo": true
   }
  ],
  "wideRatio": 1.1

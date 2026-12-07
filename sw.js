@@ -1,10 +1,11 @@
 // Service worker: caches the app and its libraries so it opens and reads barcodes/prices offline.
-// Bump VERSION whenever you change any file, so phones pick up the update.
-var VERSION = 'ps-v5.1';
+// Raise APP_VERSION in version.js whenever you change any file, so phones pick up the update.
+importScripts('version.js');                          // self.APP_VERSION: one place for the app and this cache
+var VERSION = 'ps-v' + self.APP_VERSION;
 // The earlier reader's worker, core and language files (about 12 MB) are not stored here: with READER 'paddle' the app
 // never loads them. With READER 'tesseract' they are fetched when first needed (online only).
 var ASSETS = [
-  './', 'index.html', 'app.js', 'config.js', 'manifest.webmanifest',
+  './', 'index.html', 'version.js', 'app.js', 'config.js', 'manifest.webmanifest',
   'layouts.json', 'icons/icon-192.png', 'icons/icon-512.png',
   'vendor/zxing.min.js', 'vendor/tesseract.min.js',
   'fields.js', 'vendor/paddle/paddle.bundle.mjs', 'vendor/paddle/ort-wasm-simd-threaded.mjs', 'vendor/paddle/ort-wasm-simd-threaded.wasm',

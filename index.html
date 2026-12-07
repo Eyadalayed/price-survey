@@ -58,6 +58,9 @@
   .chips .tgt.sel { border-color:var(--g2); background:#d1e7dd; color:var(--g); font-weight:700; }
   .chips .osm { background:#e7f1ff; color:#084298; }
   .grid3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; }
+  .grid3.one { grid-template-columns:1fr; }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.45); display:flex; align-items:center; justify-content:center; z-index:50; }
+  .modalBox { background:#fff; border-radius:12px; padding:16px; width:min(90vw,380px); display:grid; gap:10px; }
   .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
   .grid3 input, .grid2 input { font-size:17px; padding:10px 8px; }
   input.fill { border-color:var(--g2); background:#f1f9f4; }
@@ -77,6 +80,7 @@
   <div class="bar">
     <span class="pill" id="netPill">متصل</span>
     <span class="pill" id="queuePill" title="بانتظار الإرسال">⏳ 0</span>
+    <span class="pill" id="verPill" title="إصدار التطبيق"></span>
   </div>
 </header>
 
@@ -137,6 +141,17 @@
       <h2><span class="num">2</span> ملصق السعر</h2>
       <button class="btn big" id="priceBtn">📷 صوّر ملصق السعر</button>
       <input type="file" accept="image/*" capture="environment" id="priceFile" class="hidden">
+      <div style="height:8px"></div>
+      <button class="btn alt" id="galleryBtn">🖼️ اختر صور ملصقات من المعرض (صورة أو أكثر)</button>
+      <input type="file" accept="image/*" multiple id="galleryFile" class="hidden">
+      <div class="msg hidden" id="batchBox">
+        <b id="batchLabel"></b> — تحقق من الحقول ثم احفظ، وستُفتح الصورة التالية تلقائياً.
+        <div style="height:6px"></div>
+        <div class="row">
+          <button class="btn alt" id="batchSkip">تخطَّ هذه الصورة</button>
+          <button class="btn alt" id="batchStop">إيقاف</button>
+        </div>
+      </div>
       <img id="priceThumb" class="thumb" alt="">
       <div class="msg" id="priceMsg"></div>
     </div>
@@ -144,8 +159,9 @@
     <div class="card" id="cardBarcode">
       <h2><span class="num">3</span> الباركود</h2>
       <div class="msg" id="barcodeFromTag"></div>
-      <button class="btn big" id="barcodeBtn">📷 صوّر باركود المنتج</button>
+      <button class="btn alt hidden" id="barcodeAskBtn">⚠ لا يوجد باركود — صوّره أو احفظ بدونه</button>
       <input type="file" accept="image/*" capture="environment" id="barcodeFile" class="hidden">
+      <input type="file" accept="image/*" id="barcodeGalleryFile" class="hidden">
       <img id="barcodeThumb" class="thumb" alt="">
       <div class="msg" id="barcodeMsg"></div>
       <label for="barcodeVal">رقم الباركود</label>
@@ -161,25 +177,38 @@
       <input id="nameAr" dir="rtl" maxlength="120" placeholder="يُقرأ من الملصق — اختياري">
       <div class="hint" id="nameHint"></div>
       <div style="height:6px"></div>
+      <div id="unitBox">
+        <label>الوحدة (تُقرأ من الملصق، ويمكن تغييرها):</label>
+        <div class="chips" id="unitChips">
+          <button class="tgt sel" data-unit="piece">حبة</button>
+          <button class="tgt" data-unit="pack">باكيت</button>
+          <button class="tgt" data-unit="bundle">شدة</button>
+          <button class="tgt" data-unit="carton">كرتون</button>
+        </div>
+      </div>
       <div class="hint">اختر الخانة ثم اضغط على الرقم الصحيح، أو اكتبه:</div>
       <div class="chips" id="targets">
         <button class="tgt sel" data-f="pricePiece">حبة</button>
         <button class="tgt" data-f="pricePack">باكيت</button>
         <button class="tgt" data-f="priceCarton">كرتون</button>
+        <button class="tgt" data-f="priceBundle">شدة</button>
         <button class="tgt" data-f="priceBefore">قبل الخصم</button>
       </div>
       <div class="cands" id="priceCands"></div>
-      <div class="grid3">
-        <div><label for="pricePiece">حبة</label><input id="pricePiece" class="pval" dir="ltr" inputmode="decimal"></div>
-        <div><label for="pricePack">باكيت</label><input id="pricePack" class="pval" dir="ltr" inputmode="decimal"></div>
-        <div><label for="priceCarton">كرتون</label><input id="priceCarton" class="pval" dir="ltr" inputmode="decimal"></div>
+      <div class="grid3" id="priceGrid">
+        <div id="boxPiece"><label for="pricePiece">سعر الحبة</label><input id="pricePiece" class="pval" dir="ltr" inputmode="decimal"></div>
+        <div id="boxPack"><label for="pricePack">سعر الباكيت</label><input id="pricePack" class="pval" dir="ltr" inputmode="decimal"></div>
+        <div id="boxCarton"><label for="priceCarton">سعر الكرتون</label><input id="priceCarton" class="pval" dir="ltr" inputmode="decimal"></div>
+        <div id="boxBundle" class="hidden"><label for="priceBundle">سعر الشدة</label><input id="priceBundle" class="pval" dir="ltr" inputmode="decimal"></div>
       </div>
+      <label for="priceBefore" id="beforeLabel">السعر العادي (قبل العرض) — لنفس الوحدة</label>
+      <input id="priceBefore" class="pval" dir="ltr" inputmode="decimal" placeholder="فارغ = لا يوجد عرض">
+      <div class="msg" id="promoMsg"></div>
+      <button class="btn alt" id="allPricesBtn">+ حبة وباكيت وكرتون معاً</button>
       <details id="offerBox">
-        <summary>🏷️ عرض / خصم</summary>
-        <label for="priceBefore">سعر الحبة قبل الخصم</label>
-        <input id="priceBefore" class="pval" dir="ltr" inputmode="decimal">
+        <summary>🏷️ تفاصيل العرض</summary>
         <div class="grid2">
-          <div><label for="offerQty">كمية العرض (مثال: 2)</label><input id="offerQty" dir="ltr" inputmode="numeric" placeholder="1"></div>
+          <div id="qtyBox"><label for="offerQty">كمية العرض (مثال: 2)</label><input id="offerQty" dir="ltr" inputmode="numeric" placeholder="1"></div>
           <div><label for="offerUntil">العرض ساري حتى</label><input id="offerUntil" type="date" dir="ltr"></div>
         </div>
         <div id="basisBox" class="hidden">
@@ -204,7 +233,37 @@
 </main>
 
 <div class="toast" id="toast"></div>
+<div class="modal hidden" id="askModal">
+  <div class="modalBox">
+    <b id="askTitle"></b>
+    <div class="hint" id="askHint"></div>
+    <div id="askName" class="hidden">
+      <input id="askNameEn" dir="ltr" maxlength="120" placeholder="الاسم بالإنجليزي">
+      <div style="height:6px"></div>
+      <input id="askNameAr" dir="rtl" maxlength="120" placeholder="الاسم بالعربي">
+    </div>
+    <div id="askBarcode" class="hidden">
+      <input id="askBarcodeVal" dir="ltr" inputmode="numeric" placeholder="اكتب رقم الباركود">
+    </div>
+    <div id="askUnit" class="chips hidden">
+      <button class="tgt" data-unit="piece">حبة</button>
+      <button class="tgt" data-unit="pack">باكيت</button>
+      <button class="tgt" data-unit="bundle">شدة</button>
+      <button class="tgt" data-unit="carton">كرتون</button>
+    </div>
+    <div id="askPrice" class="hidden">
+      <label for="askPriceVal" id="askPriceLabel">السعر</label>
+      <input id="askPriceVal" dir="ltr" inputmode="decimal">
+      <div id="askRegBox"><label for="askRegVal">السعر العادي (قبل الخصم)</label><input id="askRegVal" dir="ltr" inputmode="decimal"></div>
+    </div>
+    <div class="msg warn" id="askMsg"></div>
+    <button class="btn big" id="askOk">حفظ</button>
+    <button class="btn alt hidden" id="askPhoto">📷 صوّر باركود المنتج</button>
+    <button class="btn alt" id="askSkip">تخطَّ</button>
+  </div>
+</div>
 
+<script src="version.js"></script>
 <script src="config.js"></script>
 <script src="vendor/zxing.min.js"></script>
 <script src="vendor/tesseract.min.js"></script>

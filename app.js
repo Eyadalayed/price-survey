@@ -324,10 +324,12 @@
   }
 
   // ---------- Current entry state ----------
-  var PRICE_FIELDS = ['pricePiece', 'pricePack', 'priceCarton', 'priceBefore'];
+  var PRICE_FIELDS = ['pricePiece', 'pricePack', 'priceCarton', 'priceBundle', 'priceBefore'];
+  var SALE_FIELDS = ['pricePiece', 'pricePack', 'priceCarton', 'priceBundle'];   // the prices (not the regular price)
   function freshState() {
     return { barcodePhoto: null, pricePhoto: null, barcodeSource: '', input: {}, target: 'pricePiece', ocrToken: null, osm: null,
-             auto: {}, nameEdited: {}, geo: null, basis: 'piece', gtinBox: null, twoTags: false, read: {} };
+             auto: {}, nameEdited: {}, geo: null, basis: 'piece', gtinBox: null, twoTags: false, read: {}, unit: 'piece',
+             skipped: {}, answered: {}, asking: '', unitChosen: false };
   }
   var cur = freshState();
 
@@ -526,18 +528,108 @@
   }
 
   function setBarcode(code, source) {
-    $('barcodeVal').value = code; cur.barcodeSource = source;
+    $('barcodeVal').value = code; cur.barcodeSource = source; if (code) cur.noBarcode = false;
     refreshBarcodeCard(); updateSave();
   }
+  // One photo button. After the tag is read, the important items it did not give are asked for one by one in a pop-up:
+  // a name (English or Arabic), the product barcode (a photo: camera, or the gallery for gallery photos), the unit, and
+  // the price (with the regular price on promo layouts). Each can be filled or skipped; a skipped item is saved as
+  // skipped (entry.skipped; a skipped barcode is barcodeSource 'none'). The barcode card keeps a button to ask again.
+  var ASK_ORDER = ['name', 'barcode', 'unit', 'price'];
+  function priceMissing() { return !SALE_FIELDS.some(function (f) { return pval(f) !== null; }); }
+  function regularMissing() { return cur.unit !== 'all' && isPromoLayout(cur.read.layout && cur.read.layout.id) && pval('priceBefore') === null; }
+  function askNeeded(k) {
+    if (cur.skipped[k] || cur.answered[k]) return false;
+    if (k === 'name') return !$('nameEn').value.trim() && !$('nameAr').value.trim();
+    if (k === 'barcode') return !$('barcodeVal').value;          // a barcode photo that gave no number still needs one
+    if (k === 'unit') return cur.unit !== 'all' && !cur.unitChosen && (cur.unitDiffers || (cur.read.unitFrom || 'none') === 'none');   // also when the read failed
+    return priceMissing() || regularMissing();
+  }
+  function askNext() {
+    if (cur.reading || !cur.pricePhoto) return;
+    if (cur.twoTags) { cur.asking = ''; $('askModal').classList.add('hidden'); return; }   // nothing is asked until one tag is photographed
+    var k = ASK_ORDER.filter(askNeeded)[0];
+    cur.asking = k || '';
+    if (!k) { $('askModal').classList.add('hidden'); refreshNoBarcode(); return; }
+    var t = { name: 'لم يُقرأ اسم المنتج', barcode: 'لم يُقرأ باركود من الملصق', unit: 'ما وحدة هذا السعر؟', price: 'لم يُقرأ السعر كاملاً' }[k];
+    var hint = { name: 'اكتب الاسم بالإنجليزي أو العربي (يكفي أحدهما)، أو تخطَّ.', barcode: 'اكتب رقم الباركود، أو صوّره، أو اختر «غير متاح الآن» ليُحفظ الملصق وبياناته بدونه.',
+                 unit: 'اختر الوحدة، أو تخطَّ.', price: 'اكتب السعر كما على الملصق، أو تخطَّ.' }[k];
+    $('askTitle').textContent = t; $('askHint').textContent = hint; msg('askMsg', '');
+    $('askName').classList.toggle('hidden', k !== 'name'); $('askUnit').classList.toggle('hidden', k !== 'unit'); $('askPrice').classList.toggle('hidden', k !== 'price');
+    $('askBarcode').classList.toggle('hidden', k !== 'barcode'); $('askPhoto').classList.toggle('hidden', k !== 'barcode');
+    $('askOk').classList.toggle('hidden', k === 'unit');
+    $('askOk').textContent = k === 'barcode' ? 'حفظ الرقم' : 'حفظ';
+    if (k === 'barcode') $('askBarcodeVal').value = '';
+    $('askSkip').textContent = k === 'barcode' ? 'غير متاح الآن' : 'تخطَّ';
+    if (k === 'name') { $('askNameEn').value = ''; $('askNameAr').value = ''; }
+    if (k === 'price') {
+      var uf = cur.unit === 'all' ? 'pricePiece' : UNIT_FIELD[cur.unit];
+      $('askPriceLabel').textContent = 'السعر (' + UNIT_NAME[cur.unit === 'all' ? 'piece' : cur.unit] + ')' + (regularMissing() ? ' — بعد الخصم' : '');
+      $('askPriceVal').value = $(uf).value; $('askRegVal').value = $('priceBefore').value;
+      $('askRegBox').classList.toggle('hidden', !regularMissing());
+    }
+    $('askModal').classList.remove('hidden');
+  }
+  function refreshNoBarcode() {             // the barcode card's button to be asked again
+    var need = !!cur.pricePhoto && !cur.reading && !cur.twoTags && !$('barcodeVal').value;
+    $('barcodeAskBtn').classList.toggle('hidden', !need || !!cur.noBarcode || cur.asking === 'barcode');
+  }
+  $('barcodeAskBtn').addEventListener('click', function () { delete cur.answered.barcode; delete cur.skipped.barcode; cur.noBarcode = false; askNext(); });
+  function askDone(k) { cur.answered[k] = true; updateSave(); askNext(); }
+  // an item the collector skipped and did not give later (a skipped unit ends when a unit is chosen or read)
+  function stillEmpty(k) {
+    if (k === 'name') return !$('nameEn').value.trim() && !$('nameAr').value.trim();
+    if (k === 'barcode') return !$('barcodeVal').value.trim();
+    if (k === 'price') return priceMissing();
+    return true;
+  }
+  $('askOk').addEventListener('click', function () {
+    var k = cur.asking;
+    if (k === 'name') {
+      var en = $('askNameEn').value.trim(), ar = $('askNameAr').value.trim();
+      if (!en && !ar) return msg('askMsg', 'اكتب الاسم بالإنجليزي أو العربي، أو اضغط تخطَّ.', 'warn');
+      if (en) { $('nameEn').value = en; cur.nameEdited.en = true; } if (ar) { $('nameAr').value = ar; cur.nameEdited.ar = true; }
+    } else if (k === 'barcode') {                                // the number typed in the pop-up
+      var bc = westernDigits($('askBarcodeVal').value).replace(/\D/g, '');
+      if (bc.length < 8) return msg('askMsg', 'اكتب رقم الباركود كاملاً، أو صوّره، أو اختر «غير متاح الآن».', 'warn');
+      setBarcode(bc, 'typed');
+    } else if (k === 'price') {
+      var p = westernDigits($('askPriceVal').value).replace(/,/g, '.').trim(), rg = westernDigits($('askRegVal').value).replace(/,/g, '.').trim();
+      if (!validPrice(p) || (rg && !validPrice(rg))) return msg('askMsg', 'اكتب السعر بالأرقام (مثال 12.50)، أو اضغط تخطَّ.', 'warn');
+      var uf = cur.unit === 'all' ? 'pricePiece' : UNIT_FIELD[cur.unit];
+      // a value left as read keeps its 'auto' mark (the Price input column measures the reading)
+      if ($(uf).value !== p) { $(uf).value = p; cur.input[uf] = 'typed'; $(uf).classList.add('fill'); $(uf).classList.remove('auto'); }
+      if (rg && $('priceBefore').value !== rg) { $('priceBefore').value = rg; cur.input.priceBefore = 'typed'; $('priceBefore').classList.add('fill'); $('priceBefore').classList.remove('auto'); }
+      onPriceChange();
+    }
+    askDone(k);
+  });
+  $('askPhoto').addEventListener('click', function () {        // a barcode photo; the next question waits behind the camera
+    $('askModal').classList.add('hidden');
+    $(cur.fromGallery ? 'barcodeGalleryFile' : 'barcodeFile').click();
+    askDone('barcode');
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('#askUnit .tgt'), function (b) {
+    b.addEventListener('click', function () { chooseUnit(b.getAttribute('data-unit')); askDone('unit'); });
+  });
+  $('askSkip').addEventListener('click', function () {
+    var k = cur.asking; cur.skipped[k] = true;
+    if (k === 'barcode') { cur.noBarcode = true; msg('barcodeMsg', ''); }   // an earlier "retake the barcode photo" no longer applies
+    if (k === 'price' && priceMissing()) {      // no price: a quantity or regular price the reading filled has nothing to belong to
+      if (cur.input.offerQty === 'auto') { $('offerQty').value = ''; delete cur.input.offerQty; }
+      if (cur.input.priceBefore === 'auto') clearPrice('priceBefore');
+      onPriceChange();
+    }
+    refreshBarcodeCard(); updateSave(); askNext();
+  });
   function refreshBarcodeCard() {
-    var fromTag = cur.barcodeSource === 'tag';
-    $('barcodeFromTag').innerHTML = fromTag ? '✔ تمت قراءة الباركود من ملصق السعر — صورة المنتج غير مطلوبة' : '';
-    $('barcodeFromTag').className = 'msg' + (fromTag ? ' ok' : '');
-    $('barcodeBtn').textContent = fromTag ? '📷 صوّر باركود المنتج (اختياري)' : '📷 صوّر باركود المنتج';
-    $('barcodeBtn').classList.toggle('alt', fromTag);
+    var fromTag = cur.barcodeSource === 'tag' && !!$('barcodeVal').value;
+    var none = !$('barcodeVal').value && !!cur.noBarcode;
+    $('barcodeFromTag').innerHTML = fromTag ? '✔ تمت قراءة الباركود من ملصق السعر' : none ? '✔ سيُحفظ بدون باركود: صورة الملصق وبياناته فقط' : '';
+    $('barcodeFromTag').className = 'msg' + (fromTag || none ? ' ok' : '');
+    refreshNoBarcode();
   }
 
-  $('barcodeBtn').addEventListener('click', function () { $('barcodeFile').click(); });
   $('barcodeFile').addEventListener('change', function () {
     var f = this.files && this.files[0]; this.value = '';
     if (!f) return;
@@ -554,13 +646,24 @@
       } else {
         if (cur.barcodeSource !== 'tag') { $('barcodeVal').value = ''; cur.barcodeSource = ''; }
         msg('barcodeMsg', 'لم تتم قراءة الباركود. أعد التصوير بوضوح أو اكتب الرقم.', 'warn');
+        barcodeAskAgain('لم تتم قراءة الباركود من الصورة. أعد التصوير، أو اكتب الرقم، أو اختر «غير متاح الآن».');
       }
       refreshBarcodeCard(); updateSave();
-    }).catch(function () { msg('barcodeMsg', 'تعذر فتح الصورة', 'err'); });
+    }).catch(function () {
+      msg('barcodeMsg', 'تعذر فتح الصورة', 'err');
+      barcodeAskAgain('تعذر فتح صورة الباركود. أعد التصوير، أو اكتب الرقم، أو اختر «غير متاح الآن».');
+    });
   });
+  // a barcode photo that gave no number: the barcode question comes back (in front of any question already open)
+  function barcodeAskAgain(why) {
+    if ($('barcodeVal').value) return;
+    delete cur.answered.barcode; askNext();
+    if (cur.asking === 'barcode') msg('askMsg', why, 'warn');
+  }
   $('barcodeVal').addEventListener('input', function () {
     this.value = westernDigits(this.value).replace(/[^\dA-Za-z\-]/g, '');
-    cur.barcodeSource = 'typed'; refreshBarcodeCard(); updateSave();
+    cur.barcodeSource = this.value ? 'typed' : ''; if (this.value) cur.noBarcode = false; refreshBarcodeCard(); updateSave();
+    msg('barcodeMsg', this.value && !barcodeOk() ? 'اكتب رقم الباركود كاملاً (8 أرقام أو أكثر)، أو صوّره.' : '', 'warn');
   });
 
   // ---------- Price tag OCR ----------
@@ -1308,7 +1411,7 @@
       });
     }, Promise.resolve()).then(function () { return found; });
   }
-  var PROMO_LAYOUTS = ['PROMO-REGULAR-BOX', 'LOWER-PRICE-YELLOW', 'THEMARI', 'LULU-SAVERS', 'HAPPINESS-PURPLE'];
+  function isPromoLayout(id) { var L = LAYOUTS && id ? LAYOUTS.layouts.filter(function (x) { return x.id === id; })[0] : null; return !!(L && L.promo); }   // layouts.json "promo": true
   // Arabic lines: the main model returns them (nearly) empty. Re-read just those line crops with the Arabic model,
   // instead of a second full-photo pass (config PADDLE_AR: 'lines' = crops only, 'full' = whole photo again).
   function arabicLines(P, c, r1, xr, tb) {
@@ -1528,7 +1631,7 @@
             .sort(function (a, b) { return (a.b[1] + a.b[3]) - (b.b[1] + b.b[3]); });
           var text = lines.map(function (l) { return l.t; }).join('\n');
           var layout = detectLayout(text, bars || [], colours);
-          var cents = layout && PROMO_LAYOUTS.indexOf(layout.id) >= 0 ? readCents(P, img, lines) : Promise.resolve([]);   // cents cut from full resolution
+          var cents = layout && isPromoLayout(layout.id) ? readCents(P, img, lines) : Promise.resolve([]);   // cents cut from full resolution
           return cents.then(function (extra) {
             return readZones(P, c, layout, tb).then(function (zones) {
             var geo = paddleNumbers(lines, extra);
@@ -1573,29 +1676,91 @@
   function fillFromFields(f) {
     if (!f) return;
     function put(id, v) { if (!v || $(id).value) return; $(id).value = v; $(id).classList.add('fill'); $(id).classList.add('auto'); cur.input[id] = 'auto'; cur.auto[id] = v; }
-    put('pricePiece', f.price && f.price.value);
-    put('pricePack', f.pack && f.pack.value);
-    put('priceCarton', f.carton && f.carton.value);
-    if (f.regular && f.price && parseFloat(f.regular.value) > parseFloat(f.price.value)) { put('priceBefore', f.regular.value); $('offerBox').open = true; }
-    if (f.qty && parseInt(f.qty.value, 10) >= 2) { $('offerQty').value = f.qty.value; $('offerBox').open = true; }
-    if (f.nameEn && !cur.nameEdited.en) { $('nameEn').value = f.nameEn.value; $('nameEn').classList.add('fill'); }
-    if (f.nameAr && !cur.nameEdited.ar) { $('nameAr').value = f.nameAr.value; $('nameAr').classList.add('fill'); }
-    if (f.barcode && cur.barcodeSource !== 'photo' && cur.barcodeSource !== 'typed') setBarcode(f.barcode.value, 'tag');
+    // the unit read from the tag, unless the collector already entered prices; a tag that shows no unit keeps the unit
+    // the collector chose
+    var given = cur.read.unitFrom && cur.read.unitFrom !== 'none';
+    var typed = PRICE_FIELDS.some(function (id) { return cur.input[id] === 'typed' || cur.input[id] === 'tapped'; });
+    if (given) delete cur.skipped.unit;
+    if (!typed && (given || !cur.unitChosen)) setUnit(cur.read.unit || 'piece');
+    // the tag shows another unit than the one the collector's prices are in, and no unit was chosen: the unit is asked
+    cur.unitDiffers = given && typed && !cur.unitChosen && cur.read.unit !== 'all' && cur.read.unit !== cur.unit;
+    put(cur.unit === 'all' ? 'pricePiece' : UNIT_FIELD[cur.unit], f.price && f.price.value);
+    if (cur.unit === 'all') { put('pricePack', f.pack && f.pack.value); put('priceCarton', f.carton && f.carton.value); }
+    if (f.regular && f.price && parseFloat(f.regular.value) > parseFloat(f.price.value)) put('priceBefore', f.regular.value);
+    if (f.qty && parseInt(f.qty.value, 10) >= 2 && !wholeUnit(cur.unit) && !$('offerQty').value) { $('offerQty').value = f.qty.value; cur.input.offerQty = 'auto'; $('offerBox').open = true; }
+    // a field the reading only placed (empty value: its block on the tag was found, its text not read) fills nothing
+    if (f.nameEn && f.nameEn.value && !cur.nameEdited.en) { $('nameEn').value = f.nameEn.value; $('nameEn').classList.add('fill'); }
+    if (f.nameAr && f.nameAr.value && !cur.nameEdited.ar) { $('nameAr').value = f.nameAr.value; $('nameAr').classList.add('fill'); }
+    var bc = (f.barcode && f.barcode.value) || (f.bars && f.bars.value && productGtin(f.bars.value) ? f.bars.value : '');
+    if (bc && cur.barcodeSource !== 'photo' && cur.barcodeSource !== 'typed') setBarcode(bc, 'tag');
     onPriceChange();
   }
 
   // ---------- Price fields ----------
+  // The price section: one price in its unit (piece, pack or carton) with the regular price in the same unit, or ('all',
+  // the Sharq Al Madina tags) piece, pack and carton prices together, the regular price then per piece
+  var UNIT_FIELD = { piece: 'pricePiece', pack: 'pricePack', bundle: 'priceBundle', carton: 'priceCarton' };
+  var UNIT_BOX = { piece: 'boxPiece', pack: 'boxPack', bundle: 'boxBundle', carton: 'boxCarton' };
+  var UNIT_NAME = { piece: 'الحبة', pack: 'الباكيت', bundle: 'الشدة', carton: 'الكرتون' };
+  var ALL_THREE = ['piece', 'pack', 'carton'];                   // the all-three mode (Sharq Al Madina tags)
+  function wholeUnit(u) { return u === 'pack' || u === 'bundle' || u === 'carton'; }   // a price for several pieces
+  function clearPrice(id) { $(id).value = ''; $(id).classList.remove('fill'); $(id).classList.remove('auto'); delete cur.input[id]; delete cur.auto[id]; }
+  function setUnit(u) {
+    var wf = UNIT_FIELD[cur.unit], nf = UNIT_FIELD[u];
+    if (cur.unit === 'all' && u !== 'all')                       // back to one price: nothing hidden may be saved
+      Object.keys(UNIT_FIELD).forEach(function (k) { if (k !== u) clearPrice(UNIT_FIELD[k]); });
+    if (u === 'all' && cur.unit !== 'all')                       // the all-three mode has no شدة box: its price may not stay hidden
+      Object.keys(UNIT_FIELD).forEach(function (k) {
+        if (ALL_THREE.indexOf(k) >= 0) return;
+        if ($(UNIT_FIELD[k]).value) toast('مُسح سعر ' + UNIT_NAME[k] + ': لا مكان له مع الحبة والباكيت والكرتون');
+        clearPrice(UNIT_FIELD[k]);
+      });
+    // the regular price is per piece in the all-three mode, in the price's unit otherwise: entering or leaving that mode
+    // with another unit makes it a different price
+    if ((cur.unit === 'all') !== (u === 'all') && (cur.unit === 'all' ? 'piece' : cur.unit) !== (u === 'all' ? 'piece' : u)) clearPrice('priceBefore');
+    if (wholeUnit(u)) { $('offerQty').value = ''; delete cur.input.offerQty; }   // "2 for ..." needs a piece price
+    $('qtyBox').classList.toggle('hidden', wholeUnit(u));
+    if (wf && nf && wf !== nf && $(wf).value && !$(nf).value) {   // one-price mode: the price moves with its unit
+      $(nf).value = $(wf).value; $(nf).className = $(wf).className; cur.input[nf] = cur.input[wf]; cur.auto[nf] = cur.auto[wf];
+      $(wf).value = ''; $(wf).classList.remove('fill'); $(wf).classList.remove('auto'); delete cur.input[wf]; delete cur.auto[wf];
+    }
+    cur.unit = u;
+    var all = u === 'all';
+    Object.keys(UNIT_FIELD).forEach(function (k) {
+      var show = all ? ALL_THREE.indexOf(k) >= 0 : k === u, tg = document.querySelector('#targets .tgt[data-f="' + UNIT_FIELD[k] + '"]');
+      $(UNIT_BOX[k]).classList.toggle('hidden', !show); if (tg) tg.classList.toggle('hidden', !show);
+    });
+    $('priceGrid').classList.toggle('one', !all);
+    $('unitBox').classList.toggle('hidden', all);
+    $('allPricesBtn').textContent = all ? 'سعر واحد بوحدته' : '+ حبة وباكيت وكرتون معاً';
+    $('beforeLabel').textContent = all ? 'سعر الحبة قبل العرض' : 'السعر العادي (قبل العرض) — لنفس الوحدة';
+    Array.prototype.forEach.call(document.querySelectorAll('#unitChips .tgt'), function (b) { b.classList.toggle('sel', b.getAttribute('data-unit') === u); });
+    if (!all && cur.target !== 'priceBefore') setTarget(nf);
+    onPriceChange();
+  }
+  // the collector's own unit choice: it ends a skipped unit and stays when a later tag photo shows no unit
+  function chooseUnit(u) { cur.unitChosen = true; delete cur.skipped.unit; setUnit(u); }
+  Array.prototype.forEach.call(document.querySelectorAll('#unitChips .tgt'), function (b) {
+    b.addEventListener('click', function () { chooseUnit(b.getAttribute('data-unit')); });
+  });
+  $('allPricesBtn').addEventListener('click', function () {
+    if (cur.unit !== 'all') return chooseUnit('all');
+    // back to one price: the first unit with a price keeps it (setUnit clears the others); that unit is the app's pick,
+    // not the collector's, so a later tag photo with no unit still asks
+    cur.unitChosen = false;
+    setUnit(['piece', 'pack', 'carton'].filter(function (k) { return $(UNIT_FIELD[k]).value; })[0] || 'piece');
+  });
   function setTarget(f) {
     cur.target = f;
     Array.prototype.forEach.call(document.querySelectorAll('#targets .tgt'), function (b) {
       b.classList.toggle('sel', b.getAttribute('data-f') === f);
     });
-    if (f === 'priceBefore') $('offerBox').open = true;
   }
   Array.prototype.forEach.call(document.querySelectorAll('#targets .tgt'), function (b) {
     b.addEventListener('click', function () { setTarget(b.getAttribute('data-f')); });
   });
   function nextEmptyTarget() {
+    if (cur.unit !== 'all') return $(UNIT_FIELD[cur.unit]).value ? 'priceBefore' : UNIT_FIELD[cur.unit];
     var order = ['pricePiece', 'pricePack', 'priceCarton'];
     for (var i = 0; i < order.length; i++) if (!$(order[i]).value) return order[i];
     return cur.target;
@@ -1616,9 +1781,46 @@
   }
 
   $('priceBtn').addEventListener('click', function () { $('priceFile').click(); });
+  // Tag photos picked from the gallery (one or more): read one at a time; the collector checks the fields and saves, then
+  // the next photo opens. Each goes through the same reading as a camera photo (fed to the priceFile input).
+  var batch = { files: [], i: 0 }, galleryFeed = false;
+  function showBatch() {
+    var on = batch.files.length > 0;
+    $('batchBox').classList.toggle('hidden', !on);
+    if (on) $('batchLabel').textContent = '🖼️ صورة ' + batch.i + ' من ' + batch.files.length;
+  }
+  function nextFromBatch() {
+    if (batch.i >= batch.files.length) { batch = { files: [], i: 0 }; showBatch(); toast('✔ انتهت صور المعرض'); return; }
+    var f = batch.files[batch.i++], dt = new DataTransfer();
+    showBatch(); dt.items.add(f);
+    galleryFeed = true; $('priceFile').files = dt.files; $('priceFile').dispatchEvent(new Event('change'));
+  }
+  $('galleryBtn').addEventListener('click', function () { $('galleryFile').click(); });
+  $('galleryFile').addEventListener('change', function () {
+    var fs = Array.prototype.slice.call(this.files || []); this.value = '';
+    if (!fs.length) return;
+    if (formHasData() && !window.confirm('سيُمسح الإدخال الحالي غير المحفوظ. متابعة؟')) return;
+    batch = { files: [], i: 0 }; clearForm();
+    batch = { files: fs, i: 0 }; nextFromBatch();
+  });
+  $('batchSkip').addEventListener('click', function () { if (!savingEntry) resetForm(); });   // resetForm opens the next photo
+  $('batchStop').addEventListener('click', function () { batch = { files: [], i: 0 }; showBatch(); });
+  $('barcodeGalleryFile').addEventListener('change', function () {
+    var f = this.files && this.files[0]; this.value = '';
+    if (!f) return;
+    var dt = new DataTransfer(); dt.items.add(f); $('barcodeFile').files = dt.files; $('barcodeFile').dispatchEvent(new Event('change'));
+  });
+
   $('priceFile').addEventListener('change', function () {
     var f = this.files && this.files[0]; this.value = '';
     if (!f) return;
+    // a gallery photo: taken earlier, so its own time is kept and the phone's location now is not saved with it
+    cur.fromGallery = galleryFeed; cur.photoTime = f.lastModified; galleryFeed = false; cur.reading = true;
+    PRICE_FIELDS.forEach(function (id) { if (cur.input[id] === 'auto') clearPrice(id); });
+    if (cur.input.offerQty === 'auto') { $('offerQty').value = ''; delete cur.input.offerQty; }
+    if (!cur.nameEdited.en) $('nameEn').value = ''; if (!cur.nameEdited.ar) $('nameAr').value = '';
+    cur.skipped = {}; cur.answered = {}; cur.noBarcode = false; cur.unitDiffers = false;   // a new tag photo: what it misses is asked again
+    refreshBarcodeCard();
     renderCands([]);
     msg('priceMsg', '<span class="spin"></span> جارٍ قراءة الملصق…'); msg('layoutMsg', '');
     cur.twoTags = false; cur.read = {};
@@ -1734,15 +1936,17 @@
     $('nameHint').innerHTML = '<span class="spin"></span> جارٍ قراءة الملصق…';
     var level = null;                                              // the photo turned level, kept for the layout's colour blocks
     loadImage(file).then(function (o) {
+      if (cur.ocrToken !== token) return null;
       setThumb('priceThumb', o.url);
       cur.pricePhoto = jpeg(o.img);
-      var needBarcode = cur.barcodeSource !== 'photo' && cur.barcodeSource !== 'typed';
       var readAt = function (deg) {                                // read the tag turned by deg; boxes are in this frame
         var src = deg ? turnCanvas(o.img, deg) : o.img;
         cur.read.angle = deg; level = src;
         cur.read.tagBox = tagBox(src);                             // the tag's border (label colour around the centre)
         cur.read.colours = colourShares(src);                      // anchor colours (e.g. Themari's teal panel) for the layout
-        return (needBarcode ? readTagBars(src) : Promise.resolve([])).then(function (b) {
+        // the bars are read even when the barcode is already typed or photographed: they also place the tag's border and
+        // layout (the barcode found is used only when the collector has not given one)
+        return readTagBars(src).then(function (b) {
           if (cur.ocrToken !== token) return null;
           cur.read.bars = b;
           return paddleRead(src, b, cur.read.tagBox, cur.read.colours);
@@ -1819,6 +2023,8 @@
       }).then(function (extra) {
       if (cur.ocrToken !== token) return;
       Object.keys(extra).forEach(function (f) { rd.fields = rd.fields || {}; rd.fields[f] = extra[f]; });
+      var pu = !L || !window.PSFields ? { unit: 'piece', from: 'none' } : L.prices === 'all' ? { unit: 'all', from: 'layout' } : window.PSFields.priceUnit(L, rd, LAYOUTS.units, FIELD_HELPERS);
+      rd.unit = pu.unit; rd.unitFrom = pu.from;
       window.__ps.lastRead = rd;                                   // for the test harness
       renderCands(pr.cands);
       if (found.length >= 2) {
@@ -1840,13 +2046,15 @@
           : rd.fields ? 'تمت القراءة وتعبئة الحقول تلقائياً — تحقق منها قبل الحفظ.' : 'تمت القراءة. تحقق من الأسعار بالأسفل.', known ? 'ok' : 'warn');
       }
       $('nameHint').textContent = ($('nameEn').value || $('nameAr').value) ? 'تحقق من الاسم وصحّحه إذا لزم' : 'لم يُقرأ اسم — يمكن كتابته (اختياري)';
+      cur.reading = false; askNext();
       updateSave();
       });
     }).catch(function (e) {
       console.warn('paddle read failed', e);
       if (cur.ocrToken !== token) return;
-      $('nameHint').textContent = '';
-      msg('priceMsg', 'تعذرت القراءة التلقائية. اكتب الأسعار يدوياً.', 'warn'); updateSave();
+      $('nameHint').textContent = ''; cur.reading = false; askNext();
+      msg('priceMsg', cur.pricePhoto ? 'تعذرت القراءة التلقائية. اكتب الأسعار يدوياً.'
+        : 'تعذر فتح هذه الصورة. ' + (batchOn() || batch.files.length ? 'تخطَّها إلى الصورة التالية.' : 'صوّر الملصق مرة أخرى.'), 'warn'); updateSave();
     });
   }
 
@@ -1860,9 +2068,12 @@
     $(f).addEventListener('focus', function () { setTarget(f); });
   });
   $('offerQty').addEventListener('input', function () {
-    this.value = westernDigits(this.value).replace(/\D/g, '').slice(0, 3); onPriceChange();
+    this.value = westernDigits(this.value).replace(/\D/g, '').slice(0, 3);
+    if (this.value) cur.input.offerQty = 'typed'; else delete cur.input.offerQty;
+    onPriceChange();
   });
   $('offerUntil').addEventListener('change', onPriceChange);
+  $('membersOnly').addEventListener('change', onPriceChange);
   function setBasis(b) {
     cur.basis = b;
     Array.prototype.forEach.call(document.querySelectorAll('#basisBox .tgt'), function (x) { x.classList.toggle('sel', x.getAttribute('data-basis') === b); });
@@ -1890,16 +2101,30 @@
     if (q >= 2 && pp !== null) hint = 'سعر الحبة الفعلي: ' + pp.toFixed(2) + ' ريال';
     if (q >= 2 && rp !== null) hint += ' · السعر العادي للحبة: ' + rp.toFixed(2);
     $('perPieceHint').textContent = hint;
+    // promo or not, from the regular price against the price (per piece, also for "2 for ..." offers)
+    var unitMode = wholeUnit(cur.unit), price = unitMode ? pval(UNIT_FIELD[cur.unit]) : pp, reg = unitMode ? pval('priceBefore') : rp;
+    var promo = reg !== null && price !== null && reg > price, any = SALE_FIELDS.some(function (f) { return pval(f) !== null; });
+    var multi = !unitMode && q >= 2 && pval('pricePiece') !== null, members = $('membersOnly').checked ? ' · لأعضاء برنامج الولاء' : '';
+    msg('promoMsg', promo ? '🏷️ عرض — سعر ' + UNIT_NAME[unitMode ? cur.unit : 'piece'] + ' ' + price.toFixed(2) + ' بدلاً من ' + reg.toFixed(2) + ' (خصم ' + Math.round((1 - price / reg) * 100) + '%)' + members
+                  : multi ? '🏷️ عرض — ' + q + ' حبة بـ ' + pval('pricePiece').toFixed(2) + ' (سعر الحبة ' + pp.toFixed(2) + ')' + members
+                  : any && !$('priceBefore').value ? (members ? '🏷️ سعر لأعضاء برنامج الولاء' : 'سعر عادي — لا يوجد عرض') : '', promo || multi || members ? 'ok' : '');
     updateSave();
   }
   function priceProblem() {
-    var any = ['pricePiece', 'pricePack', 'priceCarton'].some(function (f) { return pval(f) !== null; });
-    if (!any) return 'أدخل سعراً واحداً على الأقل (حبة أو باكيت أو كرتون)';
+    var any = SALE_FIELDS.some(function (f) { return pval(f) !== null; });
+    // a skipped price lifts only this check: a quantity or regular price still needs its price (as on the server)
+    if (!any && !cur.skipped.price) return 'أدخل سعراً واحداً على الأقل (حبة أو باكيت أو شدة أو كرتون)';
     var bad = PRICE_FIELDS.filter(function (f) { return $(f).value && pval(f) === null; });
     if (bad.length) return 'صيغة سعر غير صحيحة';
     var q = $('offerQty').value;
     if (q && (parseInt(q, 10) < 2)) return 'كمية العرض يجب أن تكون 2 أو أكثر';
     if (q && pval('pricePiece') === null) return 'كمية العرض تحتاج سعر الحبة';
+    if (wholeUnit(cur.unit)) {                                 // a pack, bundle or carton price: its regular price is for the same unit
+      var up = pval(UNIT_FIELD[cur.unit]), rb = pval('priceBefore');
+      if (rb !== null && up === null) return 'السعر العادي يحتاج سعر ' + UNIT_NAME[cur.unit];
+      if (rb !== null && rb <= up) return 'السعر العادي يجب أن يكون أعلى من سعر العرض';
+      return '';
+    }
     var b = regPerPiece(), pp = perPiece();
     if (b !== null && pp !== null && b <= pp) return 'السعر العادي للحبة يجب أن يكون أعلى من سعر العرض للحبة';
     if (b !== null && pp === null) return 'سعر ما قبل الخصم يحتاج سعر الحبة';
@@ -1981,10 +2206,13 @@
   function validPrice(v) { return /^\d{1,5}(\.\d{1,3})?$/.test(v) && parseFloat(v) > 0; }
   function barcodeOk() {
     var bc = $('barcodeVal').value.trim();
-    if (bc.length < 4) return false;
-    return cur.barcodeSource === 'tag' || !!cur.barcodePhoto;   // tag-read barcode needs no product photo
+    if (!bc && cur.noBarcode) return true;                   // "not available now": saved with the tag photo and its data
+    // typed with no barcode photo: the full number, as in the pop-up; read from the tag, or typed beside a photo: 4 or more
+    if (cur.barcodeSource === 'typed' && !cur.barcodePhoto) return /^\d{8,}$/.test(bc);
+    return bc.length >= 4;
   }
   function updateSave() {
+    refreshNoBarcode();
     var prob = cur.twoTags ? 'أعد تصوير ملصق واحد فقط قبل الحفظ' : priceProblem();
     var ok = currentShop() && cur.pricePhoto && barcodeOk() && !prob;
     $('saveBtn').disabled = !ok;
@@ -2005,7 +2233,7 @@
   }
 
   $('saveBtn').addEventListener('click', function () {
-    var fresh = loc && (Date.now() - loc.t) < 5 * 60 * 1000; // ignore locations older than 5 min
+    var fresh = loc && (Date.now() - loc.t) < 5 * 60 * 1000 && !cur.fromGallery; // ignore locations older than 5 min, and for gallery photos
     var q = parseInt($('offerQty').value, 10);
     var entryId = uuid();
     var layoutRowsNew = layoutRowsForEntry(entryId, currentShop());
@@ -2017,16 +2245,19 @@
       membersOnly: $('membersOnly').checked,
       layout: layoutRowsNew,
       layoutId: cur.read.layout ? cur.read.layout.id : '',
-      appRead: JSON.stringify({ v: 2, angle: cur.read.angle || 0, layoutUnknown: !!cur.read.layoutUnknown, layout: cur.read.layout || null, fields: cur.read.fields || null, bars: cur.read.bars || [], gtin: cur.read.gtin || '',
+      priceUnit: cur.skipped.unit ? 'skipped' : cur.unit,
+      priceBundle: pval('priceBundle'),
+      skipped: ASK_ORDER.filter(function (k) { return cur.skipped[k] && stillEmpty(k); }).join(','),   // given later: not skipped
+      appRead: JSON.stringify({ v: 2, angle: cur.read.angle || 0, unit: cur.read.unit || '', gallery: !!cur.fromGallery, layoutUnknown: !!cur.read.layoutUnknown, layout: cur.read.layout || null, fields: cur.read.fields || null, bars: cur.read.bars || [], gtin: cur.read.gtin || '',
                                 gtinFrom: cur.read.gtinFrom || '', cands: cur.read.cands || [], nameEn: cur.read.nameEn || '',
                                 nameAr: cur.read.nameAr || '', text: String(cur.read.text || '').slice(0, 4000) }),
-      capturedAt: new Date().toISOString(),
+      capturedAt: (cur.fromGallery && cur.photoTime ? new Date(cur.photoTime) : new Date()).toISOString(),   // a gallery photo: when it was taken
       collector: collector,
       shop: currentShop(),
       osmId: cur.osm ? cur.osm.id : '',
       osmName: cur.osm ? cur.osm.name : '',
       barcode: $('barcodeVal').value.trim(),
-      barcodeSource: cur.barcodeSource || 'typed',
+      barcodeSource: !$('barcodeVal').value.trim() && cur.noBarcode ? 'none' : (cur.barcodeSource || 'typed'),
       pricePiece: pval('pricePiece'),
       pricePack: pval('pricePack'),
       priceCarton: pval('priceCarton'),
@@ -2040,18 +2271,29 @@
       barcodePhoto: cur.barcodePhoto,
       pricePhoto: cur.pricePhoto
     };
-    $('saveBtn').disabled = true;
+    $('saveBtn').disabled = true; savingEntry = true;
     addLocalLayouts(layoutRowsNew);
     queue.add(entry).then(function () {
+      savingEntry = false;
       toast('✔ تم الحفظ');
       resetForm();
       refreshQueuePill();
       sync();
-    }).catch(function () { msg('saveMsg', 'تعذر الحفظ على الجهاز', 'err'); $('saveBtn').disabled = false; });
+    }).catch(function () { savingEntry = false; msg('saveMsg', 'تعذر الحفظ على الجهاز', 'err'); $('saveBtn').disabled = false; });
   });
+  var savingEntry = false;
 
+  function batchOn() { return batch.files.length > 0 && batch.i < batch.files.length; }   // gallery photos still to open
   function resetForm() {
-    if (reloadPending) { location.reload(); return; }   // a new app version is waiting (see Boot)
+    if (reloadPending && !batchOn()) { location.reload(); return; }   // a new app version is waiting (see Boot)
+    clearForm();
+    if (batch.files.length) nextFromBatch();               // gallery photos: open the next one
+  }
+  function formHasData() {
+    return !!(cur.pricePhoto || cur.barcodePhoto || $('barcodeVal').value || PRICE_FIELDS.some(function (id) { return $(id).value; }));
+  }
+  function clearForm() {
+    $('askModal').classList.add('hidden');
     var osm = cur.osm;                       // same shop visit: keep the chosen store
     cur = freshState(); cur.osm = osm;
     ['barcodeVal', 'offerQty', 'offerUntil', 'nameEn', 'nameAr'].concat(PRICE_FIELDS).forEach(function (id) { $(id).value = ''; $(id).classList.remove('fill'); $(id).classList.remove('auto'); });
@@ -2059,7 +2301,7 @@
     ['barcodeThumb', 'priceThumb'].forEach(function (id) { setThumb(id, ''); });
     ['barcodeMsg', 'priceMsg', 'saveMsg'].forEach(function (id) { msg(id, ''); });
     $('offerBox').open = false; $('perPieceHint').textContent = '';
-    setTarget('pricePiece'); renderCands([]); refreshBarcodeCard(); updateSave();
+    setUnit('piece'); setTarget('pricePiece'); renderCands([]); refreshBarcodeCard(); updateSave();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -2080,13 +2322,16 @@
   // ---------- Boot ----------
   if (!API_OK) $('configBanner').classList.remove('hidden');
   // config.js OFFLINE_CACHE: false = no service worker (the local test copy, so every read uses the newest code)
-  if ('serviceWorker' in navigator && (window.APP_CONFIG || {}).OFFLINE_CACHE !== false) navigator.serviceWorker.register('sw.js').catch(function () {});
+  $('verPill').textContent = 'v' + (window.APP_VERSION || '?');
+  setUnit('piece');                                        // the price section starts with one piece price
+  // updateViaCache 'none': the update check reads sw.js and version.js from the server, not the browser's HTTP cache
+  if ('serviceWorker' in navigator && (window.APP_CONFIG || {}).OFFLINE_CACHE !== false) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(function () {});
   // A new version took over while an older one was running: switch to it now if no entry is under way, else when the
   // form is next cleared after a save
   var reloadPending = false;
   if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
     navigator.serviceWorker.addEventListener('controllerchange', function () {
-      if (!cur.barcodePhoto && !cur.pricePhoto && !$('barcodeVal').value) location.reload(); else reloadPending = true;
+      if (!cur.barcodePhoto && !cur.pricePhoto && !$('barcodeVal').value && !batchOn()) location.reload(); else reloadPending = true;
     });
   }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
