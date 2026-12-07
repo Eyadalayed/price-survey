@@ -160,6 +160,9 @@
       <h2><span class="num">3</span> الباركود</h2>
       <div class="msg" id="barcodeFromTag"></div>
       <button class="btn alt hidden" id="barcodeAskBtn">⚠ لا يوجد باركود — صوّره أو احفظ بدونه</button>
+      <!-- not used since v5.2: kept so a v5.1 app.js (still cached on the first open after the update) runs until the
+           phone switches to the new version -->
+      <button class="hidden" id="barcodeBtn" type="button"></button>
       <input type="file" accept="image/*" capture="environment" id="barcodeFile" class="hidden">
       <input type="file" accept="image/*" id="barcodeGalleryFile" class="hidden">
       <img id="barcodeThumb" class="thumb" alt="">
