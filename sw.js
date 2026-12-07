@@ -1,16 +1,22 @@
 // Service worker: caches the app and its libraries so it opens and reads barcodes/prices offline.
 // Bump VERSION whenever you change any file, so phones pick up the update.
-var VERSION = 'ps-v4.1';
+var VERSION = 'ps-v5.1';
+// The earlier reader's worker, core and language files (about 12 MB) are not stored here: with READER 'paddle' the app
+// never loads them. With READER 'tesseract' they are fetched when first needed (online only).
 var ASSETS = [
   './', 'index.html', 'app.js', 'config.js', 'manifest.webmanifest',
-  'icons/icon-192.png', 'icons/icon-512.png',
-  'vendor/zxing.min.js', 'vendor/tesseract.min.js', 'vendor/worker.min.js',
-  'vendor/tess-core/tesseract-core-lstm.wasm.js', 'vendor/tess-core/tesseract-core-simd-lstm.wasm.js',
-  'vendor/lang/eng.traineddata.gz', 'vendor/lang/ara.traineddata.gz'
+  'layouts.json', 'icons/icon-192.png', 'icons/icon-512.png',
+  'vendor/zxing.min.js', 'vendor/tesseract.min.js',
+  'fields.js', 'vendor/paddle/paddle.bundle.mjs', 'vendor/paddle/ort-wasm-simd-threaded.mjs', 'vendor/paddle/ort-wasm-simd-threaded.wasm',
+  'vendor/paddle/models/PP-OCRv6_small_det.ort', 'vendor/paddle/models/PP-OCRv6_small_rec.ort', 'vendor/paddle/models/ppocrv6_dict.txt',
+  'vendor/paddle/models/arabic_PP-OCRv5_mobile_rec_infer.onnx', 'vendor/paddle/models/ppocrv5_arabic_dict.txt'
 ];
 
 self.addEventListener('install', function (e) {
-  e.waitUntil(caches.open(VERSION).then(function (c) { return c.addAll(ASSETS); }).then(function () { return self.skipWaiting(); }));
+  // cache: 'reload' = fetch from the server, not the browser's HTTP cache, so a new VERSION stores the published files
+  e.waitUntil(caches.open(VERSION).then(function (c) {
+    return c.addAll(ASSETS.map(function (u) { return new Request(u, { cache: 'reload' }); }));
+  }).then(function () { return self.skipWaiting(); }));
 });
 
 self.addEventListener('activate', function (e) {

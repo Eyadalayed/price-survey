@@ -168,7 +168,7 @@
     $('regView').classList.toggle('hidden', !!collector);
     $('mainView').classList.toggle('hidden', !collector);
     $('whoLabel').textContent = collector ? ('👤 ' + collector) : '';
-    if (collector) { startLocation(); warmOcr(); warmNames(); }
+    if (collector) { startLocation(); if (READER === 'paddle') warmPaddle(); else { warmOcr(); warmNames(); } }
   }
 
   $('regBtn').addEventListener('click', function () {
@@ -280,6 +280,13 @@
       img.src = url;
     });
   }
+  // Show a photo in a thumbnail (url = '' hides it). The previous photo's object URL is released: each one keeps the
+  // whole photo in the browser's memory until it is revoked.
+  function setThumb(id, url) {
+    var el = $(id), old = el.getAttribute('src');
+    if (old && old.indexOf('blob:') === 0) URL.revokeObjectURL(old);
+    if (url) { el.src = url; el.style.display = 'block'; } else { el.style.display = 'none'; el.removeAttribute('src'); }
+  }
   function toCanvas(img, maxSide) {
     var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height, s = Math.min(1, maxSide / Math.max(w, h));
     var c = document.createElement('canvas'); c.width = Math.round(w * s); c.height = Math.round(h * s);
@@ -287,12 +294,40 @@
     return c;
   }
   function jpeg(img) { return toCanvas(img, 1280).toDataURL('image/jpeg', 0.7); }
+  // Straighten a tilted tag: try angles and keep the one where the edge points of the text fall into the sharpest rows
+  // (projection profile). Returns degrees for canvas rotate() (0 = already level).
+  var STRAIGHT = { side: 600, edge: 40, maxDeg: 15, step: 0.5, fine: 0.1, minDeg: 0.3,
+                   minLines: 3 };   // fewer text lines than this after turning: read the photo as taken instead
+  function tagAngle(img) {
+    var c = toCanvas(img, STRAIGHT.side), W = c.width, H = c.height, d = c.getContext('2d').getImageData(0, 0, W, H).data;
+    var lum = function (i) { return d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114; };
+    var xs = [], ys = [];
+    for (var y = 0; y < H; y++) for (var x = 1; x < W - 1; x++) if (Math.abs(lum(y * W + x + 1) - lum(y * W + x - 1)) > STRAIGHT.edge) { xs.push(x); ys.push(y); }
+    if (!xs.length) return 0;
+    function score(deg) {                                     // row of each point after canvas rotate(deg): x sin + y cos
+      var a = deg * Math.PI / 180, s = Math.sin(a), co = Math.cos(a), bins = new Float64Array(H + 2 * W + 2), t = 0;
+      for (var i = 0; i < xs.length; i++) bins[Math.round(xs[i] * s + ys[i] * co) + W + 1]++;
+      for (var j = 0; j < bins.length; j++) t += bins[j] * bins[j];
+      return t;
+    }
+    function best(from, to, step) { var b = 0, bs = -1; for (var g = from; g <= to + 1e-9; g += step) { var v = score(g); if (v > bs) { bs = v; b = g; } } return b; }
+    var g = best(-STRAIGHT.maxDeg, STRAIGHT.maxDeg, STRAIGHT.step);
+    g = Math.round(best(g - STRAIGHT.step, g + STRAIGHT.step, STRAIGHT.fine) * 10) / 10;
+    return Math.abs(g) >= STRAIGHT.minDeg ? g : 0;
+  }
+  function turnCanvas(img, deg) {                           // the photo turned around its centre, same size (corners white)
+    var W = img.naturalWidth || img.width, H = img.naturalHeight || img.height, c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    var x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
+    x.translate(W / 2, H / 2); x.rotate(deg * Math.PI / 180); x.translate(-W / 2, -H / 2); x.drawImage(img, 0, 0);
+    return c;
+  }
 
   // ---------- Current entry state ----------
   var PRICE_FIELDS = ['pricePiece', 'pricePack', 'priceCarton', 'priceBefore'];
   function freshState() {
     return { barcodePhoto: null, pricePhoto: null, barcodeSource: '', input: {}, target: 'pricePiece', ocrToken: null, osm: null,
-             auto: {}, nameEdited: {}, geo: null, basis: 'piece', gtinBox: null, twoTags: false };
+             auto: {}, nameEdited: {}, geo: null, basis: 'piece', gtinBox: null, twoTags: false, read: {} };
   }
   var cur = freshState();
 
@@ -304,44 +339,185 @@
     d.reverse().forEach(function (n, i) { sum += n * (i % 2 === 0 ? 3 : 1); });
     return (10 - (sum % 10)) % 10 === check;
   }
+  // Product barcode: valid check digit and not a store-internal code
+  // (EAN-13 starting with 2, or UPC-A number system 2 = in-store / weighed items)
+  function productGtin(s) { return validGtin(s) && !/^(2\d{12}|0?2\d{11})$/.test(s); }
+  // UPC-A (12 digits) and the same code as EAN-13 with a leading 0 are one product
+  function uniqGtins(list) {
+    var seen = {};
+    return list.filter(function (g) { var k = g.padStart(14, '0'); if (seen[k]) return false; seen[k] = 1; return true; });
+  }
 
   // ---------- Barcode decoding (product photo or tag photo) ----------
-  // onlyRetail: accept only EAN/UPC (used on price tags, which may also carry internal store barcodes)
+  // onlyRetail (price tags): accept only product barcodes (productGtin). Tags may also carry store codes and,
+  // on some layouts, a Code 128 price code; those are skipped and the search goes on.
   function decodeBarcode(img, onlyRetail) {
     var retail = ['ean_13', 'ean_8', 'upc_a', 'upc_e'];
-    var nativeFormats = onlyRetail ? retail : retail.concat(['code_128', 'code_39', 'itf']);
+    var nativeFormats = onlyRetail ? retail.concat(['code_128']) : retail.concat(['code_128', 'code_39', 'itf']);
+    var accept = function (t) { return !!t && (!onlyRetail || productGtin(t)); };
     var native = ('BarcodeDetector' in window) ? (function () {
       try {
         var det = new window.BarcodeDetector({ formats: nativeFormats });
-        return det.detect(img).then(function (r) { return r && r.length ? r[0].rawValue : null; }).catch(function () { return null; });
+        return det.detect(img).then(function (r) {
+          var ok = (r || []).map(function (x) { return x.rawValue; }).filter(accept);
+          return ok.length ? ok[0] : null;
+        }).catch(function () { return null; });
       } catch (e) { return Promise.resolve(null); }
     })() : Promise.resolve(null);
 
     return native.then(function (v) {
       if (v) return v;
       var Z = window.ZXing, F = Z.BarcodeFormat;
-      var fm = [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E];
-      if (!onlyRetail) fm = fm.concat([F.CODE_128, F.CODE_39, F.ITF]);
+      var fm = [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128];
+      if (!onlyRetail) fm = fm.concat([F.CODE_39, F.ITF]);
       var hints = new Map();
       hints.set(Z.DecodeHintType.TRY_HARDER, true);
       hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, fm);
-      var reader = new Z.MultiFormatReader(); reader.setHints(hints);
+      var reader = new Z.MultiFormatReader();
       var sizes = [1400, 1000, 700];
       for (var i = 0; i < sizes.length; i++) {
         var c = toCanvas(img, sizes[i]);
         for (var rot = 0; rot < 2; rot++) {
           var cc = rot ? rotate90(c) : c;
           try {
-            var r = reader.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(cc))));
-            if (r) return r.getText();
+            // hints must be passed to decode(): decode(bitmap) alone resets them to "all formats, normal effort"
+            var r = reader.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(cc))), hints);
+            if (r && accept(r.getText())) return r.getText();
           } catch (e) { /* not found at this size/rotation */ }
         }
       }
       return null;
-    }).then(function (t) {
-      if (t && onlyRetail && !validGtin(t)) return null;
-      return t;
     });
+  }
+  // All bar codes on a price-tag photo: [{text, format, y (0-1000 from top), from, b (box 0-1000), vertical}].
+  // 'photo' = whole-photo read (product barcode candidate). 'box' = read inside a bar area found by findBars()
+  // (position known; also the price bars of white "219" labels). 'found' = one of the two biggest bar areas that
+  // could not be read: still a position anchor. vertical = a code printed sideways (bars run left-right).
+  // Box and found codes may belong to a neighbouring label, so they fill the barcode only when the digits agree.
+  function readTagBars(img) {
+    var out = [], seen = {};
+    return decodeBarcode(img, true).then(function (g) {
+      if (g) out.push({ text: g, format: '', y: 500, from: 'photo', b: null });
+      findBars(img).slice(0, BARS.maxBoxes).forEach(function (a, i) {
+        var r = decodeBox(img, a.b, a.vertical), y = Math.round((a.b[1] + a.b[3]) / 2);
+        if (r && !seen[r.text]) { seen[r.text] = 1; out.push({ text: r.text, format: r.format, y: y, from: 'box', b: a.b, vertical: a.vertical }); }
+        else if (!r && i < 2) out.push({ text: '', format: '', y: y, from: 'found', b: a.b, vertical: a.vertical });
+      });
+      return out;
+    }).catch(function () { return out; });
+  }
+  // Where bar codes are, without reading them: cells with many strong changes one way and few the other way
+  // (bars), joined into areas. Upright codes have left-right changes; sideways codes up-down changes.
+  // Returns [{b: box on the 0-1000 scale, vertical}], biggest first.
+  var BARS = { side: 1000, cell: 10, gx: 22, ratio: 2.2, minCells: 10, minFill: 0.45, pad: 0.08, decodeW: 1400, maxBoxes: 6 };
+  function findBars(img) {
+    var c = toCanvas(img, BARS.side), W = c.width, H = c.height, d = c.getContext('2d').getImageData(0, 0, W, H).data;
+    var g = new Float32Array(W * H); for (var i = 0; i < W * H; i++) g[i] = d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114;
+    var C = BARS.cell, cw = Math.floor(W / C), ch = Math.floor(H / C), mark = new Uint8Array(cw * ch);   // 1 = upright bars, 2 = sideways
+    for (var cy = 0; cy < ch; cy++) for (var cx = 0; cx < cw; cx++) {
+      var sx = 0, sy = 0;
+      for (var y = cy * C; y < cy * C + C; y++) for (var x = cx * C; x < cx * C + C; x++) {
+        if (x < 1 || y < 1 || x >= W - 1 || y >= H - 1) continue;
+        sx += Math.abs(g[y * W + x + 1] - g[y * W + x - 1]); sy += Math.abs(g[(y + 1) * W + x] - g[(y - 1) * W + x]);
+      }
+      if (sx / (C * C) > BARS.gx && sx > BARS.ratio * sy) mark[cy * cw + cx] = 1;
+      else if (sy / (C * C) > BARS.gx && sy > BARS.ratio * sx) mark[cy * cw + cx] = 2;
+    }
+    var fill = mark.slice();                                            // close one-cell gaps across the bars
+    for (cy = 0; cy < ch; cy++) for (cx = 0; cx < cw; cx++) {
+      var k0 = cy * cw + cx; if (mark[k0]) continue;
+      if (cx > 0 && cx < cw - 1 && mark[k0 - 1] === 1 && mark[k0 + 1] === 1) fill[k0] = 1;
+      else if (cy > 0 && cy < ch - 1 && mark[k0 - cw] === 2 && mark[k0 + cw] === 2) fill[k0] = 2;
+    }
+    var seen = new Uint8Array(cw * ch), out = [];
+    for (var s = 0; s < cw * ch; s++) {
+      if (!fill[s] || seen[s]) continue;
+      var kind = fill[s], st = [s], n = 0, x0 = cw, y0 = ch, x1 = 0, y1 = 0; seen[s] = 1;
+      while (st.length) {
+        var k = st.pop(), kx = k % cw, ky = (k - kx) / cw; n++;
+        x0 = Math.min(x0, kx); x1 = Math.max(x1, kx); y0 = Math.min(y0, ky); y1 = Math.max(y1, ky);
+        [k - 1, k + 1, k - cw, k + cw].forEach(function (q) {
+          if (q < 0 || q >= cw * ch || seen[q] || fill[q] !== kind || (Math.abs(q - k) === 1 && Math.floor(q / cw) !== ky)) return;
+          seen[q] = 1; st.push(q);
+        });
+      }
+      var bw = x1 - x0 + 1, bh = y1 - y0 + 1, along = kind === 1 ? bw : bh, across = kind === 1 ? bh : bw;
+      if (n >= BARS.minCells && n / (bw * bh) >= BARS.minFill && along >= 3 && across >= 2 && along >= across)   // a code is longer than its bars are tall
+        out.push({ n: n, vertical: kind === 2, b: [x0 * C / W * 1000, y0 * C / H * 1000, (x1 + 1) * C / W * 1000, (y1 + 1) * C / H * 1000].map(Math.round) });
+    }
+    return out.sort(function (a, b) { return b.n - a.n; }).map(function (o) { return { b: o.b, vertical: o.vertical }; });
+  }
+  // The tag's border: the label's background colour around the photo centre (the tag being surveyed is in the middle),
+  // grown over the text inside it. With seed (a box, 0-1000): the colour block around that box instead (e.g. the yellow
+  // price box around the price). Returns a box on the 0-1000 scale, or null.
+  var BLOCK_EDGE = 20;                                         // 0-1000: a colour block reaching this close to the photo edge spilled over
+  var BLOCK_HOLD = 20;                                         // 0-1000: how far a colour block's seed field may stick out of its sides
+  var TAG = { side: 320, centre: 0.2, quant: 32, dist: 60, minLum: 60, close: 3, minArea: 0.04, blockMinArea: 0.002, edge: 25, edgeShare: 0.6, pad: 0.05 };   // edge: step in brightness; edgeShare: share of the rows a label edge covers; pad: margin kept beyond the sides (share of tag width)
+  function tagBox(img, seed) {
+    var c = toCanvas(img, TAG.side), W = c.width, H = c.height, d = c.getContext('2d').getImageData(0, 0, W, H).data;
+    var sx0 = seed ? seed[0] / 1000 * W : W * (0.5 - TAG.centre), sx1 = seed ? seed[2] / 1000 * W : W * (0.5 + TAG.centre);
+    var sy0 = seed ? seed[1] / 1000 * H : H * (0.5 - TAG.centre), sy1 = seed ? seed[3] / 1000 * H : H * (0.5 + TAG.centre);
+    var cnt = {}, best = null;                                // label colour = most common colour in the centre (or the seed box)
+    for (var y = Math.round(sy0); y < sy1; y++) for (var x = Math.round(sx0); x < sx1; x++) {
+      var i = (y * W + x) * 4; if (d[i] + d[i + 1] + d[i + 2] < TAG.minLum * 3) continue;   // skip dark print
+      var k = [d[i], d[i + 1], d[i + 2]].map(function (v) { return Math.floor(v / TAG.quant); }).join(',');
+      cnt[k] = (cnt[k] || 0) + 1; if (!best || cnt[k] > cnt[best]) best = k;
+    }
+    if (!best) return null;
+    var col = best.split(',').map(function (v) { return (+v + 0.5) * TAG.quant; }), m = new Uint8Array(W * H);
+    for (var p = 0; p < W * H; p++) { var dr = d[p * 4] - col[0], dg = d[p * 4 + 1] - col[1], db = d[p * 4 + 2] - col[2]; if (Math.sqrt(dr * dr + dg * dg + db * db) < TAG.dist) m[p] = 1; }
+    function grow(src, on) {                                   // dilate (on = 1) or erode (on = 0) by TAG.close pixels
+      var out = new Uint8Array(W * H), r = TAG.close;
+      for (var yy = 0; yy < H; yy++) for (var xx = 0; xx < W; xx++) {
+        var v = on ? 0 : 1;
+        for (var dy = -r; dy <= r && v !== on; dy++) for (var dx = -r; dx <= r; dx++) {
+          var X = xx + dx, Y = yy + dy, s = X < 0 || Y < 0 || X >= W || Y >= H ? 0 : src[Y * W + X];
+          if (s === on) { v = on; break; }
+        }
+        out[yy * W + xx] = v;
+      }
+      return out;
+    }
+    m = grow(grow(m, 1), 0);                                   // close the holes left by the print
+    var start = -1, cx = (sx0 + sx1) / 2, cy = (sy0 + sy1) / 2, bd = Infinity;   // the masked pixel nearest the centre
+    for (p = 0; p < W * H; p++) if (m[p]) { var px = p % W, py = (p - px) / W, dd = (px - cx) * (px - cx) + (py - cy) * (py - cy); if (dd < bd) { bd = dd; start = p; } }
+    if (start < 0) return null;
+    var st = [start], seen = new Uint8Array(W * H), x0 = W, y0 = H, x1 = 0, y1 = 0, n = 0; seen[start] = 1;
+    while (st.length) {
+      var q = st.pop(), qx = q % W, qy = (q - qx) / W; n++;
+      if (qx < x0) x0 = qx; if (qx > x1) x1 = qx; if (qy < y0) y0 = qy; if (qy > y1) y1 = qy;
+      if (qx > 0 && m[q - 1] && !seen[q - 1]) { seen[q - 1] = 1; st.push(q - 1); }
+      if (qx < W - 1 && m[q + 1] && !seen[q + 1]) { seen[q + 1] = 1; st.push(q + 1); }
+      if (qy > 0 && m[q - W] && !seen[q - W]) { seen[q - W] = 1; st.push(q - W); }
+      if (qy < H - 1 && m[q + W] && !seen[q + W]) { seen[q + W] = 1; st.push(q + W); }
+    }
+    if (n < W * H * (seed ? TAG.blockMinArea : TAG.minArea)) return null;
+    // Labels of the same colour side by side join up: cut at the nearest long up-down line (a label edge) each side of the centre
+    var ok = function (xx) {
+      var k = 0;
+      for (var yy = y0; yy <= y1; yy++) { var a = (yy * W + xx) * 4, b = a + 4, g = Math.abs(d[a] + d[a + 1] + d[a + 2] - d[b] - d[b + 1] - d[b + 2]) / 3; if (g > TAG.edge) k++; }
+      return k >= (y1 - y0 + 1) * TAG.edgeShare;
+    };
+    for (var xl = Math.floor(cx); xl > x0; xl--) if (ok(xl)) { x0 = xl; break; }
+    for (var xr = Math.ceil(cx); xr < x1 - 1; xr++) if (ok(xr)) { x1 = xr; break; }
+    return [x0 / W * 1000, y0 / H * 1000, (x1 + 1) / W * 1000, (y1 + 1) / H * 1000].map(Math.round);
+  }
+  // Read a bar code inside a found box only (full resolution, with a quiet zone around it; sideways codes turned upright)
+  function decodeBox(img, b, vertical) {
+    var Z = window.ZXing, F = Z.BarcodeFormat, hints = new Map();
+    hints.set(Z.DecodeHintType.TRY_HARDER, true);
+    hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128]);
+    var W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+    var bw = (b[2] - b[0]) / 1000 * W, bh = (b[3] - b[1]) / 1000 * H;
+    var x0 = Math.max(0, b[0] / 1000 * W - bw * BARS.pad), x1 = Math.min(W, b[2] / 1000 * W + bw * BARS.pad);
+    var y0 = Math.max(0, b[1] / 1000 * H - bh * BARS.pad), y1 = Math.min(H, b[3] / 1000 * H + bh * BARS.pad);
+    var s = Math.min(2, BARS.decodeW / Math.max(1, vertical ? y1 - y0 : x1 - x0));
+    var c = document.createElement('canvas'); c.width = Math.max(1, Math.round((x1 - x0) * s)); c.height = Math.max(1, Math.round((y1 - y0) * s));
+    var x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, x0, y0, x1 - x0, y1 - y0, 0, 0, c.width, c.height);
+    try {
+      var r = new Z.MultiFormatReader().decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(vertical ? rotate90(c) : c))), hints);
+      return { text: r.getText(), format: F[r.getBarcodeFormat()] };
+    } catch (e) { return null; }
   }
   function rotate90(c) {
     var r = document.createElement('canvas'); r.width = c.height; r.height = c.width;
@@ -368,7 +544,7 @@
     msg('barcodeMsg', '<span class="spin"></span> جارٍ قراءة الباركود…');
     refreshLocation();
     loadImage(f).then(function (o) {
-      $('barcodeThumb').src = o.url; $('barcodeThumb').style.display = 'block';
+      setThumb('barcodeThumb', o.url);
       cur.barcodePhoto = jpeg(o.img);
       return decodeBarcode(o.img, false);
     }).then(function (code) {
@@ -513,7 +689,7 @@
         v.conf = Math.max(v.conf, c);
       });
     });
-    var ok = Object.keys(votes).filter(function (g) { return votes[g].n >= 2 || (g.length === 13 && votes[g].conf >= 85); });
+    var ok = Object.keys(votes).filter(function (g) { return productGtin(g) && (votes[g].n >= 2 || (g.length === 13 && votes[g].conf >= 85)); });
     ok.sort(function (a, b) { return (votes[b].n - votes[a].n) || (votes[b].conf - votes[a].conf); });
     return ok;
   }
@@ -795,7 +971,8 @@
     return nameWorker;
   }
   var EN_STOP = /^(PROMOTION|REGULAR|PRICE|SAR|SR|SKU|SKULINE|VAT|HAPPINESS|SCAN|FOR|OFFERS?|EACH|VALID|UP|TO|INCLUDE[SD]?|LOW|THEMARI|MORE|LESS|SAVERS|MARKET|HALA|EA|PAC|CAR|PC|PCS|PACK|QTY|DPT|ZONE|FMCG|HYPER|NON|FOOD|EXCLUSIVE|LOYALTY|MEMBERS|PROGRAM|THIS|IS|THE|UNITPRICE|PER|OFF|SPECIAL|OFFER|SDPT|DCODE|SF|GS|HBA|WH|W)$/;
-  var AR_STOP = ['السعر العادي', 'عرض خاص', 'شامل الضريبة', 'سعر ثماري', 'المخفض', 'الكمية', 'للحبة', 'امسح', 'للعروض', 'ساري',
+  var AR_STOP = ['السعر العادي', 'عرض خاص', 'شامل الضري',   // 'شامل الضري': also the misread 'الضرية'
+                 'سعر ثماري', 'المخفض', 'الكمية', 'للحبة', 'امسح', 'للعروض', 'ساري',
                  'برنامج', 'الولاء', 'سعادة', 'الأسعار', 'التوفير', 'بسعر أقل', 'السعر الأوفر', 'العروض معك', 'أسواق', 'عبوة'];
   function cleanMarks(t) { return String(t).replace(/[‎‏‪-‮]/g, '').replace(/\s+/g, ' ').trim(); }
   function extractNames(lines) {
@@ -830,16 +1007,30 @@
     ar.sort(function (a, b) { return b.score - a.score; });
     var bestEn = en[0] ? en[0].text : '';
     // Name split over two lines (e.g. "AlArabi Vegetbl" / "Oil 1.5L 2s PO")
-    if (en[0]) { var nx = en.filter(function (e) { return e.i === en[0].i + 1 && e.words <= 5; })[0]; if (nx) bestEn += ' ' + nx.text; }
-    return { en: bestEn.slice(0, 120), ar: ar[0] ? ar[0].text.slice(0, 120) : '' };
+    var enIdx = en[0] ? [en[0].i] : [];
+    if (en[0]) { var nx = en.filter(function (e) { return e.i === en[0].i + 1 && e.words <= 5; })[0]; if (nx) { bestEn += ' ' + nx.text; enIdx.push(nx.i); } }
+    return { en: bestEn.slice(0, 120), ar: ar[0] ? fixArabicUnits(ar[0].text).slice(0, 120) : '', enIdx: enIdx, arIdx: ar[0] ? [ar[0].i] : [] };
   }
+  // The reader often turns the gram sign غ after a number into £, € or ع ("500£" -> "500غ")
+  // (right-to-left order can also put the sign before the number: "£450" -> "450غ")
+  function fixArabicUnits(t) { return String(t).replace(/(\d)\s*[£€ع](?=\s|$)/g, '$1غ').replace(/(^|\s)[£€](\d+)/g, '$1$2غ'); }
   function readNames(img, token) {
     var w = warmNames();
-    if (!w) return;
+    if (!w) return Promise.resolve();
     $('nameHint').innerHTML = '<span class="spin"></span> جارٍ قراءة اسم المنتج…';
-    w.then(function (worker) { return worker.recognize(toCanvas(img, 1600)); }).then(function (r) {
+    var cv = toCanvas(img, 1600);
+    return w.then(function (worker) { return worker.recognize(cv); }).then(function (r) {
       if (cur.ocrToken !== token) return;
-      var n = extractNames((r && r.data && r.data.lines) || []);
+      var lines = (r && r.data && r.data.lines) || [];
+      cur.read.text = lines.map(function (l) { return cleanMarks(l.text); }).join('\n');   // all tag text: layout cues
+      // every text line with its box (0-1000 of the photo), for the review page
+      var nb = function (b) { b = b || {}; return [b.x0 / cv.width * 1000, b.y0 / cv.height * 1000, b.x1 / cv.width * 1000, b.y1 / cv.height * 1000].map(Math.round); };
+      cur.read.lines = lines.map(function (l) {
+        return { t: cleanMarks(l.text), c: Math.round(l.confidence || 0), b: nb(l.bbox),
+                 w: (l.words || []).map(function (w) { return { t: cleanMarks(w.text), b: nb(w.bbox) }; }) };
+      });
+      var n = extractNames(lines);
+      cur.read.nameEn = n.en; cur.read.nameAr = n.ar; cur.read.nameIdx = { en: n.enIdx, ar: n.arIdx };
       if (n.en && !cur.nameEdited.en) { $('nameEn').value = n.en; $('nameEn').classList.add('fill'); }
       if (n.ar && !cur.nameEdited.ar) { $('nameAr').value = n.ar; $('nameAr').classList.add('fill'); }
       $('nameHint').textContent = (n.en || n.ar) ? 'تحقق من الاسم وصحّحه إذا لزم' : 'لم يُقرأ اسم — يمكن كتابته (اختياري)';
@@ -849,6 +1040,549 @@
     var id = k === 'en' ? 'nameEn' : 'nameAr';
     $(id).addEventListener('input', function () { cur.nameEdited[k] = true; this.classList.remove('fill'); });
   });
+
+  // ---------- Layout recognition (fingerprints in layouts.json) ----------
+  var LAYOUTS = null;
+  fetch('layouts.json').then(function (r) { return r.json(); }).then(function (j) { LAYOUTS = j; }).catch(function () {});
+  // Bar-code facts used by the layout groups: only codes that were read count (unread bar areas are often other print)
+  function barFeatures(bars) {
+    var price = function (b) { return /^\d{1,4}\.\d{2}$/.test(b.text); };
+    var codes = bars.filter(function (b) { return b.text && b.from !== 'found'; });
+    return { price_bars: codes.some(price),
+             code128_gtin: codes.some(function (b) { return b.format === 'CODE_128' && productGtin(b.text); }),
+             bars_h_code: codes.some(function (b) { return !b.vertical && !price(b); }),
+             bars_v_code: codes.some(function (b) { return b.vertical; }),
+             bars_none: !codes.length };
+  }
+  // Share of the photo's centre in each anchor colour of layouts.json (colours.classes: hue range in degrees, least
+  // saturation and brightness), e.g. Themari's teal panel. Returns {class: share 0-1}.
+  function colourShares(img) {
+    var C = LAYOUTS && LAYOUTS.colours; if (!C) return {};
+    var c = toCanvas(img, C.side), r = C.region, names = Object.keys(C.classes), out = {};
+    var x0 = Math.round(c.width * r[0]), y0 = Math.round(c.height * r[1]);
+    var w = Math.max(1, Math.round(c.width * (r[2] - r[0]))), h = Math.max(1, Math.round(c.height * (r[3] - r[1])));
+    var d = c.getContext('2d').getImageData(x0, y0, w, h).data, n = w * h;
+    names.forEach(function (k) { out[k] = 0; });
+    for (var i = 0; i < n; i++) {
+      var R = d[4 * i] / 255, G = d[4 * i + 1] / 255, B = d[4 * i + 2] / 255, mx = Math.max(R, G, B), mn = Math.min(R, G, B), hue = 0;
+      if (mx > mn) hue = mx === R ? ((G - B) / (mx - mn)) % 6 : mx === G ? (B - R) / (mx - mn) + 2 : (R - G) / (mx - mn) + 4;
+      hue = (hue * 60 + 360) % 360;
+      var sat = mx ? (mx - mn) / mx : 0;
+      for (var j = 0; j < names.length; j++) {
+        var k = C.classes[names[j]];
+        if (hue >= k.hue[0] && hue <= k.hue[1] && sat >= k.sat && mx >= k.val) { out[names[j]]++; break; }
+      }
+    }
+    names.forEach(function (k) { out[k] = Math.round(out[k] / n * 1000) / 1000; });
+    return out;
+  }
+  // text = all text read on the tag; bars = readTagBars() result; colours = colourShares(). A layout's cues = its own +
+  // its bar group's cues. A cue is a text pattern (re), a bar feature, or anchor colours ({class: least share}, all met).
+  // Returns {id ('' = unknown), best, score, second, secondScore, hit, group}
+  function detectLayout(text, bars, colours) {
+    if (!LAYOUTS) return null;
+    var t = normalize(text), feats = barFeatures(bars), groups = LAYOUTS.groups || {};
+    var colourHit = function (want) { return Object.keys(want).every(function (k) { return ((colours || {})[k] || 0) >= want[k]; }); };
+    var scored = LAYOUTS.layouts.map(function (L) {
+      var s = 0, hit = [];
+      L.cues.concat((groups[L.group] || {}).cues || []).forEach(function (c) {
+        if (c.feature ? feats[c.feature] : c.colours ? colourHit(c.colours) : new RegExp(c.re, 'i').test(t)) { s += c.w; hit.push(c.feature || c.re || c.label); }
+      });
+      return { id: L.id, group: L.group || '', score: s, hit: hit };
+    }).sort(function (a, b) { return b.score - a.score; });
+    var best = scored[0], second = scored[1] || { id: '', score: 0 };
+    var ok = best.score >= LAYOUTS.minScore && best.score - second.score >= LAYOUTS.minMargin;
+    return { id: ok ? best.id : '', best: best.id, score: best.score, second: second.id, secondScore: second.score, hit: best.hit, group: ok ? best.group : '' };
+  }
+
+  // ---------- Field reading by layout (rules in layouts.json: layouts[].fields) ----------
+  // Each field lists rules tried in order until one gives a value:
+  //   price_bars              a bar code whose value is a price (6.75)
+  //   product_bars            a product barcode in Code 128 bars (the label's own bars, not a box's EAN)
+  //   app_barcode             the barcode the app already confirmed (bars + printed digits, or digits read twice)
+  //   after_word {word}       the number right of an anchor word on the same line (e.g. SAR), re-read from that zone
+  //   line_above {anchor, script, minWords, re}
+  //                           walking up from the anchor line, the first line that is mostly 'latin' / 'arabic',
+  //                           has at least minWords words and (with re) matches re; anchor = regex, or "@field"
+  //                           = the line that holds another field's value
+  //   line_match {re, between}  the first line matching re; with between [a, b] only lines from anchor a down to anchor b
+  // Text on a found line is re-read from that line's zone of the full-resolution photo (one line at a time).
+  var ZONE_H = { digits: 64, text: 70 };   // height in px the zone is enlarged to before reading
+  function readFields(img, layoutId, lines, bars, appGtin) {
+    var L = LAYOUTS && LAYOUTS.layouts.filter(function (x) { return x.id === layoutId; })[0];
+    if (!img || !L || !L.fields) return Promise.resolve(null);
+    var out = {}, used = {};
+    var ls = lines.map(function (l, i) { return { i: i, t: l.t, n: normalize(l.t), b: l.b, w: l.w || [] }; });
+    function cy(b) { return (b[1] + b[3]) / 2; }
+    function anchorLine(a) {
+      if (a.charAt(0) !== '@') { var re = new RegExp(a, 'i'); return ls.filter(function (l) { return re.test(l.n); })[0] || null; }
+      var f = a.slice(1);
+      if (used[f] !== undefined) return ls[used[f]];
+      var v = out[f] && String(out[f].value).replace(/\D/g, '');           // a line that carries the field's digits
+      return v ? ls.filter(function (l) { return l.n.replace(/\D/g, '').indexOf(v) >= 0; })[0] || null : null;
+    }
+    function script(t) {
+      var la = (t.match(/[A-Za-z]/g) || []).length, ar = (t.match(/[ء-ي]/g) || []).length;
+      return { latin: la / ((la + ar) || 1), arabic: ar / ((la + ar) || 1), ar: ar,
+               words: t.split(/\s+/).filter(function (w) { return (w.match(/[A-Za-z]/g) || []).length >= 3 || (w.match(/[ء-ي]/g) || []).length >= 2; }).length };
+    }
+    function linesAbove(al) {                       // nearest first, overlapping the anchor line left-to-right
+      return ls.filter(function (l) {
+        return l.i !== al.i && cy(l.b) < al.b[1] + (al.b[3] - al.b[1]) * 0.2 && l.b[2] > al.b[0] && l.b[0] < al.b[2];
+      }).sort(function (a, b) { return cy(b.b) - cy(a.b); });
+    }
+    function fits(l, rule) {
+      var s = script(l.t);
+      if (rule.script === 'latin' && s.latin < 0.6) return false;
+      if (rule.script === 'arabic' && (s.arabic < 0.5 || s.ar < 4)) return false;
+      if (rule.minWords && s.words < rule.minWords) return false;
+      return !rule.re || new RegExp(rule.re, 'i').test(l.n);
+    }
+    function reread(wp, box, psm, targetH, restorePsm) {
+      if (!wp) return Promise.resolve('');
+      return wp.then(function (w) {
+        var c = cropBox(img, { x0: box[0], y0: box[1], x1: box[2], y1: box[3] }, 0.03, 0.25, targetH);
+        return w.setParameters({ tessedit_pageseg_mode: psm }).then(function () { return w.recognize(c); }).then(function (r) {
+          var t = cleanMarks((r && r.data && r.data.text) || '');
+          return w.setParameters({ tessedit_pageseg_mode: restorePsm }).then(function () { return t; });
+        });
+      }).catch(function () { return ''; });
+    }
+    function keep(field, t) {                        // drop the other script's noise from a re-read name line
+      if (field === 'nameEn') return t.replace(/[^A-Za-z0-9&.,'\/%+\-* ]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (field === 'nameAr') return fixArabicUnits(t).replace(/[^ء-ي٠-٩0-9.*x× ]/g, ' ').replace(/\s+/g, ' ').trim();
+      return t.trim();
+    }
+    function apply(field, rule) {
+      if (rule.from === 'price_bars' || rule.from === 'product_bars') {
+        var hit = bars.filter(function (b) {
+          return rule.from === 'price_bars' ? /^\d{1,4}\.\d{2}$/.test(b.text) : b.from === 'box' && b.format === 'CODE_128' && productGtin(b.text);
+        })[0];
+        return hit ? { value: hit.text, box: hit.b, from: rule.from === 'price_bars' ? 'price bars' : 'barcode bars' } : null;
+      }
+      if (rule.from === 'app_barcode') return appGtin ? { value: appGtin, box: null, from: 'confirmed barcode' } : null;
+      if (rule.from === 'after_word') {
+        var at = null;
+        ls.forEach(function (l) { l.w.forEach(function (w) { if (!at && normalize(w.t) === rule.word) at = { l: l, w: w }; }); });
+        if (!at) return null;
+        var zone = [at.w.b[2], at.l.b[1], at.l.b[2], at.l.b[3]];
+        return reread(ocrWorker, zone, '7', ZONE_H.digits, '11').then(function (t) {
+          var m = westernDigits(t).replace(/,/g, '.').match(/\d{1,4}\.\d{2}/);
+          return m ? { value: m[0], box: zone, from: 'number after ' + rule.word.toUpperCase(), line: at.l.i } : null;
+        });
+      }
+      if (rule.from === 'line_above') {
+        var al = anchorLine(rule.anchor), ln = al && linesAbove(al).filter(function (l) { return fits(l, rule); })[0];
+        if (!ln) return null;
+        return reread(nameWorker, ln.b, '7', ZONE_H.text, '6').then(function (t) {
+          // keep the better of the zone re-read and the whole-photo line: the one with more letters of the field's script
+          var letters = function (s) { return (s.match(field === 'nameAr' ? /[ء-ي]/g : /[A-Za-z]/g) || []).length; };
+          var a = keep(field, t), b = keep(field, ln.t);
+          t = (letters(a) >= letters(b) ? a : b).replace(/(\s+\S)+$/, '');   // a stray single character at the end is noise
+          if (rule.re) { var m = t.match(new RegExp(rule.re, 'i')) || ln.t.match(new RegExp(rule.re, 'i')); if (!m) return null; t = m[0]; }
+          return t ? { value: t.slice(0, 120), box: ln.b, from: 'line above ' + rule.anchor, line: ln.i } : null;
+        });
+      }
+      if (rule.from === 'line_match') {
+        var re = new RegExp(rule.re, 'i'), pool = ls;
+        if (rule.between) {
+          var a = anchorLine(rule.between[0]), z = anchorLine(rule.between[1]);
+          if (!a || !z) return null;
+          pool = ls.filter(function (l) { return cy(l.b) >= a.b[1] && cy(l.b) <= z.b[3]; });
+        }
+        var lm = pool.filter(function (l) { return re.test(fixArabicUnits(l.n)); })[0];
+        return lm ? { value: fixArabicUnits(lm.n).match(re)[0], box: lm.b, from: 'matching line', line: lm.i } : null;
+      }
+      return null;
+    }
+    return Object.keys(L.fields).reduce(function (p, f) {
+      return p.then(function () {
+        return L.fields[f].reduce(function (q, rule) {
+          return q.then(function (res) { return res || apply(f, rule); });
+        }, Promise.resolve(null)).then(function (res) { if (res) { out[f] = res; if (res.line !== undefined) used[f] = res.line; } });
+      });
+    }, Promise.resolve()).then(function () { return out; });
+  }
+
+  // ---------- PaddleOCR reader (config.js READER: 'paddle') ----------
+  // Two readers on the same photo: PP-OCRv6 small (English + digits) and the PP-OCRv5 Arabic model (Arabic lines).
+  // Output has the same shape the layout rules use: lines [{t, c, b, w}], geo {"6.75": {..., rh}}, names.
+  var READER = (window.APP_CONFIG && window.APP_CONFIG.READER) || 'tesseract';
+  var PADDLE = { dir: 'vendor/paddle/', models: 'vendor/paddle/models/', maxSide: 2000, centsZoneH: 1.3, centsTargetH: 96,
+                 numberDensity: 0.8,     // a digits-only line with fewer chars than 0.8 x (width / height) is likely Arabic read as its number
+                 latinConf: 0.8 };       // below this confidence a row's Latin letters may be Arabic misread (its items are re-read)
+  // Every read skips the reader's result cache: its key samples only part of the pixels (two crops of the same size can
+  // share it), and a cached result is the same object, whose boxes the crop reads below shift to photo coordinates
+  var NO_CACHE = { noCache: true };
+  var paddleP = null;
+  function warmPaddle() {
+    if (paddleP) return paddleP;
+    paddleP = import('./' + PADDLE.dir + 'paddle.bundle.mjs').then(function (m) {
+      m.ort.env.wasm.wasmPaths = new URL(PADDLE.dir, location.href).href;
+      var M = PADDLE.models, sess = { executionProviders: ['wasm'] };
+      var main = new m.PaddleOcrService({ session: sess, model: { detection: M + 'PP-OCRv6_small_det.ort', recognition: M + 'PP-OCRv6_small_rec.ort', charactersDictionary: M + 'ppocrv6_dict.txt' } });
+      var ar = new m.PaddleOcrService({ session: sess, model: { detection: M + 'PP-OCRv6_small_det.ort', recognition: M + 'arabic_PP-OCRv5_mobile_rec_infer.onnx', charactersDictionary: M + 'ppocrv5_arabic_dict.txt' } });
+      return main.initialize().then(function () { return ar.initialize(); }).then(function () { return { main: main, ar: ar }; });
+    }).catch(function (e) { console.warn('PaddleOCR init failed', e); paddleP = null; throw e; });
+    return paddleP;
+  }
+  // The Arabic model returns Arabic in display order (left to right): put a line back in reading order
+  var AR_CHARS = /[؀-ۿ]/;
+  function toLogical(s) {
+    return String(s).trim().split(/\s+/).map(function (tok) {
+      return (tok.match(/[؀-ۿ]+|[^؀-ۿ]+/g) || []).reverse()
+        .map(function (r) { return AR_CHARS.test(r) ? r.split('').reverse().join('') : r; }).join('');
+    }).reverse().join(' ');
+  }
+  function paddleLines(res, W, H, arabic) {
+    var nb = function (b) { return [b.x / W * 1000, b.y / H * 1000, (b.x + b.width) / W * 1000, (b.y + b.height) / H * 1000].map(Math.round); };
+    return (res.lines || []).map(function (items) {
+      var w = items.map(function (it) { return { t: arabic ? toLogical(it.text) : it.text, b: nb(it.box), c: it.confidence }; });
+      if (arabic) w.reverse();
+      var b = [Math.min.apply(null, w.map(function (x) { return x.b[0]; })), Math.min.apply(null, w.map(function (x) { return x.b[1]; })),
+               Math.max.apply(null, w.map(function (x) { return x.b[2]; })), Math.max.apply(null, w.map(function (x) { return x.b[3]; }))];
+      return { t: w.map(function (x) { return x.t; }).join(' '), c: Math.round(100 * w.reduce(function (a, x) { return a + x.c; }, 0) / w.length),
+               b: b, w: w.map(function (x) { return { t: x.t, b: x.b }; }) };
+    }).filter(function (l) { return arabic ? (l.t.match(/[ء-ي]/g) || []).length >= 3 : !!l.t.trim(); });
+  }
+  // Every price-like number with its print height, plus big whole number + small 2-digit cents to its right (84. 99)
+  function paddleNumbers(lines, extra) {
+    var items = []; lines.forEach(function (l) { l.w.forEach(function (x) { items.push(x); }); });
+    var nums = (extra || []).slice();
+    items.forEach(function (x) {
+      var s = westernDigits(x.t).replace(/,/g, '.'), h = x.b[3] - x.b[1];
+      // "15 .99" is 15.99 (a number on its own: not inside a longer number, date or second price)
+      (s.match(/(?<!\d)\d{1,4} ?\. ?\d{2}(?![\d.])|\d{1,4}\.\d{1,2}(?!\d)|\d{1,4}(?![\d.])/g) || []).forEach(function (m) {
+        m = m.replace(/ /g, '');
+        var v = parseFloat(m); if (!(v > 0)) return;
+        nums.push({ s: m.indexOf('.') >= 0 ? v.toFixed(2) : String(parseInt(m, 10)), b: x.b, h: h });
+      });
+    });
+    items.forEach(function (a) {
+      var ma = westernDigits(a.t).match(/(\d{1,3})\.?\s*$/); if (!ma) return;
+      var ha = a.b[3] - a.b[1];
+      items.forEach(function (c) {
+        if (c === a || !/^\d{2}$/.test(westernDigits(c.t).trim())) return;
+        var hc = c.b[3] - c.b[1], cyc = (c.b[1] + c.b[3]) / 2;
+        if (c.b[0] >= a.b[2] - ha * 0.3 && c.b[0] - a.b[2] < ha * 1.5 && cyc > a.b[1] - ha * 0.2 && cyc < a.b[3] + ha * 0.2 && hc < ha * 0.8)
+          nums.push({ s: (parseInt(ma[1], 10) + parseInt(westernDigits(c.t), 10) / 100).toFixed(2), b: [a.b[0], a.b[1], c.b[2], a.b[3]], h: ha });
+      });
+    });
+    var maxH = Math.max.apply(null, [1].concat(nums.map(function (x) { return x.h; }))), geo = {};
+    nums.forEach(function (x) {
+      var rh = x.h / maxH + (x.cents ? 0.01 : 0);
+      if (!geo[x.s] || rh > geo[x.s].rh) geo[x.s] = { x0: x.b[0], y0: x.b[1], x1: x.b[2], y1: x.b[3], rh: rh, h: x.h, cx: (x.b[0] + x.b[2]) / 2, cy: (x.b[1] + x.b[3]) / 2 };
+    });
+    return geo;
+  }
+  // Promo prices: the cents are printed much smaller beside the big number and get lost. For the biggest numbers,
+  // read the zone just right of the whole part on its own, enlarged, and add "whole.cents" as a candidate.
+  function readCents(P, canvas, lines) {
+    var items = []; lines.forEach(function (l) { l.w.forEach(function (x) { items.push(x); }); });
+    var dig = items.filter(function (w) {               // not a number with a unit after it ("68 L") nor cents alone (".99")
+      var t = westernDigits(w.t); return /\d/.test(t) && !/\d\s*[A-Za-zء-ي]/.test(t) && !/^\s*[.,]/.test(t);
+    });
+    if (!dig.length) return Promise.resolve([]);
+    var maxH = Math.max.apply(null, dig.map(function (w) { return w.b[3] - w.b[1]; }));
+    var big = dig.filter(function (w) { return w.b[3] - w.b[1] >= maxH * 0.7; }).slice(0, 2);
+    var W = canvas.naturalWidth || canvas.width, H = canvas.naturalHeight || canvas.height, found = [];   // canvas may be the full-resolution photo
+    return big.reduce(function (p, w) {
+      return p.then(function () {
+        var t = westernDigits(w.t), runs = t.match(/\d{1,3}/g) || [];
+        if (/\d ?[.,] ?\d{2}(?!\d)/.test(t)) return;                          // the cents were read with the price: nothing to add
+        var nodot = t.trim().match(/^(\d{2})(\d{2})$/);                      // "2499": whole and cents both read, only the dot lost
+        if (nodot) { found.push({ s: nodot[1] + '.' + nodot[2], b: w.b, h: w.b[3] - w.b[1], cents: true }); return; }
+        var whole = runs.slice().sort(function (a, b) { return b.length - a.length; })[0]; if (!whole) return;
+        var end = t.indexOf(whole) + whole.length;                         // where the whole part ends, by character share
+        var bx0 = w.b[0] / 1000 * W, bx1 = w.b[2] / 1000 * W, by0 = w.b[1] / 1000 * H, by1 = w.b[3] / 1000 * H, h = by1 - by0;
+        var x0 = bx0 + (bx1 - bx0) * end / Math.max(1, t.length) - h * 0.1, x1 = Math.min(W, x0 + h * PADDLE.centsZoneH);
+        if (x1 - x0 < 4) return;
+        var s = PADDLE.centsTargetH / Math.max(1, h * 0.6);
+        var c = document.createElement('canvas'); c.width = Math.max(1, Math.round((x1 - x0) * s)); c.height = Math.max(1, Math.round(h * s));
+        var x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+        x.drawImage(canvas, x0, by0, x1 - x0, h, 0, 0, c.width, c.height);
+        return P.main.recognize(c, NO_CACHE).then(function (r) {
+          var m = westernDigits((r && r.text) || '').replace(/\s+/g, '').match(/\d{2}/);
+          if (m) found.push({ s: whole + '.' + m[0], b: [w.b[0], w.b[1], Math.round(x1 / W * 1000), w.b[3]], h: w.b[3] - w.b[1], cents: true });
+        }).catch(function () {});
+      });
+    }, Promise.resolve()).then(function () { return found; });
+  }
+  var PROMO_LAYOUTS = ['PROMO-REGULAR-BOX', 'LOWER-PRICE-YELLOW', 'THEMARI', 'LULU-SAVERS', 'HAPPINESS-PURPLE'];
+  // Arabic lines: the main model returns them (nearly) empty. Re-read just those line crops with the Arabic model,
+  // instead of a second full-photo pass (config PADDLE_AR: 'lines' = crops only, 'full' = whole photo again).
+  function arabicLines(P, c, r1, xr, tb) {
+    if ((window.APP_CONFIG && window.APP_CONFIG.PADDLE_AR) === 'full') return P.ar.recognize(c, NO_CACHE).then(function (r2) { return paddleLines(r2, c.width, c.height, true); });
+    var W = c.width, H = c.height, out = [];
+    // Arabic read by the English model comes out as stray letters ("ölg", "k g") or only the number in it ("175"):
+    // re-read every wide line with no real English word, except a full number line (barcode digits, a price)
+    var empty = (r1.lines || []).filter(function (items) {
+      var t = items.map(function (it) { return it.text; }).join(' '), wide = items.filter(function (it) { return it.box.width > it.box.height * 2; });
+      if (!wide.length || /[A-Za-z]{4,}/.test(t)) return false;
+      var chars = t.replace(/\s/g, '').length, ratio = wide.reduce(function (a, it) { return a + it.box.width / it.box.height; }, 0);
+      return !(/^[\d\s.,]+$/.test(t) && chars >= ratio * PADDLE.numberDensity);
+    });
+    var crops = empty.map(function (items) { return { items: items }; });
+    // A row with a 4-letter Latin run is skipped above, but in a low-confidence row that run can be Arabic the English
+    // model turned into Latin junk ("yall", "luoa"): each wide item of such a row on the tag (centre inside the label
+    // colour box) is read again on its own. Kept: its Arabic words, on lines inside that item (the crop margin can catch
+    // the lines above and below it); its Latin words are left to the English reading.
+    var onTag = function (it) {
+      if (!tb) return true;
+      var x = (it.box.x + it.box.width / 2) / W * 1000, y = (it.box.y + it.box.height / 2) / H * 1000, px = (tb[2] - tb[0]) * TAG.pad, py = (tb[3] - tb[1]) * TAG.pad;
+      return x >= tb[0] - px && x <= tb[2] + px && y >= tb[1] - py && y <= tb[3] + py;
+    };
+    (r1.lines || []).forEach(function (items) {
+      if (empty.indexOf(items) >= 0 || !/[A-Za-z]{4,}/.test(items.map(function (it) { return it.text; }).join(' '))) return;
+      items.forEach(function (it) { if (it.confidence < PADDLE.latinConf && it.box.width > it.box.height * 2 && onTag(it)) crops.push({ items: [it], own: true }); });
+    });
+    return crops.reduce(function (p, cr) {
+      var items = cr.items;
+      return p.then(function () {
+        var x0 = Math.min.apply(null, items.map(function (it) { return it.box.x; })), y0 = Math.min.apply(null, items.map(function (it) { return it.box.y; }));
+        var x1 = Math.max.apply(null, items.map(function (it) { return it.box.x + it.box.width; })), y1 = Math.max.apply(null, items.map(function (it) { return it.box.y + it.box.height; }));
+        var ph = (y1 - y0) * 0.3; x0 = Math.max(xr ? xr[0] : 0, x0 - ph); y0 = Math.max(0, y0 - ph); x1 = Math.min(xr ? xr[1] : W, x1 + ph); y1 = Math.min(H, y1 + ph);   // not past the tag's sides
+        if (x1 - x0 < 4) return;
+        var cc = document.createElement('canvas'); cc.width = Math.round(x1 - x0); cc.height = Math.round(y1 - y0);
+        cc.getContext('2d').drawImage(c, x0, y0, x1 - x0, y1 - y0, 0, 0, cc.width, cc.height);
+        return P.ar.recognize(cc, NO_CACHE).then(function (r) {               // boxes come back in crop coordinates: shift to the photo
+          (r.lines || []).forEach(function (li) { li.forEach(function (it) { it.box = { x: it.box.x + x0, y: it.box.y + y0, width: it.box.width, height: it.box.height }; }); });
+          var ls = paddleLines(r, W, H, true);
+          if (cr.own) {
+            var top = items[0].box.y / H * 1000, bot = (items[0].box.y + items[0].box.height) / H * 1000;
+            ls = ls.filter(function (l) { var cy = (l.b[1] + l.b[3]) / 2; return cy >= top && cy <= bot; }).map(function (l) {
+              var w = l.w.filter(function (x) { return !/[A-Za-z]/.test(x.t); });                // drop the Latin words
+              return w.length ? { t: w.map(function (x) { return x.t; }).join(' '), c: l.c, w: w,
+                                  b: [Math.min.apply(null, w.map(function (x) { return x.b[0]; })), l.b[1], Math.max.apply(null, w.map(function (x) { return x.b[2]; })), l.b[3]] } : null;
+            }).filter(function (l) { return l && (l.t.match(/[ء-ي]/g) || []).length >= 3; });
+          }
+          out = out.concat(ls);
+        }).catch(function () {});
+      });
+    }, Promise.resolve()).then(function () { return out; });
+  }
+  // Zones of the recognised layout that say "reread": read that part of the tag again on its own, with the reader for
+  // its script (ar = Arabic model). Returns {zone name: {t, b}}.
+  function readZones(P, c, layout, tb) {
+    var L = layout && layout.id && LAYOUTS ? LAYOUTS.layouts.filter(function (x) { return x.id === layout.id; })[0] : null, out = {};
+    if (!L || !tb) return Promise.resolve(out);
+    var W = c.width, H = c.height, rules = [];
+    Object.keys(L.fields).forEach(function (f) { L.fields[f].forEach(function (r) { if (r.from === 'zone' && r.reread && r.name) rules.push(r); }); });
+    return rules.reduce(function (p, r) {
+      return p.then(function () {
+        var x0 = (tb[0] + (tb[2] - tb[0]) * r.box[0]) / 1000 * W, y0 = (tb[1] + (tb[3] - tb[1]) * r.box[1]) / 1000 * H;
+        var x1 = (tb[0] + (tb[2] - tb[0]) * r.box[2]) / 1000 * W, y1 = (tb[1] + (tb[3] - tb[1]) * r.box[3]) / 1000 * H;
+        x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(W, x1); y1 = Math.min(H, y1);
+        if (x1 - x0 < 4 || y1 - y0 < 4) return;
+        var cc = document.createElement('canvas'); cc.width = Math.round(x1 - x0); cc.height = Math.round(y1 - y0);
+        cc.getContext('2d').drawImage(c, x0, y0, x1 - x0, y1 - y0, 0, 0, cc.width, cc.height);
+        var ar = r.reread === 'ar';
+        return (ar ? P.ar : P.main).recognize(cc, NO_CACHE).then(function (res) {
+          (res.lines || []).forEach(function (li) { li.forEach(function (it) { it.box = { x: it.box.x + x0, y: it.box.y + y0, width: it.box.width, height: it.box.height }; }); });
+          var ls = paddleLines(res, W, H, ar);
+          if (!ls.length) return;
+          out[r.name] = { t: ls.map(function (l) { return l.t; }).join(' '),
+                          b: [Math.min.apply(null, ls.map(function (l) { return l.b[0]; })), Math.min.apply(null, ls.map(function (l) { return l.b[1]; })),
+                              Math.max.apply(null, ls.map(function (l) { return l.b[2]; })), Math.max.apply(null, ls.map(function (l) { return l.b[3]; }))] };
+        }).catch(function () {});
+      });
+    }, Promise.resolve()).then(function () { return out; });
+  }
+  // The layout's fields that the reading missed: read each one's block (zm = zone map, 0-1000) again on its own, with the
+  // reader for its script, and take the value that fits the field. A block read without a value still gives the field
+  // its place (box), so every field of the layout shows where it is on the tag.
+  function readMissing(img, zm, fields) {
+    var miss = [];
+    zm.forEach(function (z) { z.fields.forEach(function (f) { if (!(fields[f] && fields[f].value) && !miss.some(function (m) { return m.f === f; })) miss.push({ f: f, z: z }); }); });
+    if (!miss.length) return Promise.resolve({});
+    return warmPaddle().then(function (P) {
+      var c = toCanvas(img, PADDLE.maxSide), W = c.width, H = c.height, out = {};
+      return miss.reduce(function (p, m) {
+        return p.then(function () {
+          var b = m.z.box, x0 = Math.max(0, b[0] / 1000 * W), y0 = Math.max(0, b[1] / 1000 * H), x1 = Math.min(W, b[2] / 1000 * W), y1 = Math.min(H, b[3] / 1000 * H);
+          var place = { value: '', box: m.z.box.map(Math.round), from: 'its place in the layout: ' + m.z.name };
+          out[m.f] = place;
+          if (x1 - x0 < 4 || y1 - y0 < 4 || m.f === 'size' || m.f === 'qty') return;   // size comes from the names; a quantity needs its word
+          if (m.f === 'bars') { var d = decodeBox(img, m.z.box, false); if (d && productGtin(d.text)) out.bars = { value: d.text, box: place.box, from: 'bars read in the ' + m.z.name + ' block' }; return; }
+          var cc = document.createElement('canvas'); cc.width = Math.round(x1 - x0); cc.height = Math.round(y1 - y0);
+          cc.getContext('2d').drawImage(c, x0, y0, x1 - x0, y1 - y0, 0, 0, cc.width, cc.height);
+          var ar = m.f === 'nameAr';
+          return (ar ? P.ar : P.main).recognize(cc, NO_CACHE).then(function (res) {
+            (res.lines || []).forEach(function (li) { li.forEach(function (it) { it.box = { x: it.box.x + x0, y: it.box.y + y0, width: it.box.width, height: it.box.height }; }); });
+            var ls = paddleLines(res, W, H, ar); if (!ls.length) return;
+            var t = ls.map(function (l) { return westernDigits(l.t); }).join(' '), v = '';
+            if (['price', 'regular', 'pack', 'carton'].indexOf(m.f) >= 0) {           // the biggest-printed number with cents
+              var nums = []; ls.forEach(function (l) { (westernDigits(l.t).replace(/,/g, '.').match(/\d{1,4}\.\d{2}/g) || []).forEach(function (n) { nums.push({ n: n, h: l.b[3] - l.b[1] }); }); });
+              nums.sort(function (a, bb) { return bb.h - a.h; }); v = nums[0] ? nums[0].n : '';
+            } else if (m.f === 'qty') v = (t.match(/\b\d{1,2}\b/) || [''])[0];
+            else if (m.f === 'date') v = (t.match(/\d{1,2}[.\-\/]\d{1,2}[.\-\/]\d{2,4}/) || [''])[0];
+            else if (m.f === 'barcode') v = textGtins(ls)[0] || '';
+            else v = ls.map(function (l) { return l.t; }).join(' ').trim();                // names, logo: the text
+            if (v) out[m.f] = { value: v, box: [Math.min.apply(null, ls.map(function (l) { return l.b[0]; })), Math.min.apply(null, ls.map(function (l) { return l.b[1]; })),
+                                                Math.max.apply(null, ls.map(function (l) { return l.b[2]; })), Math.max.apply(null, ls.map(function (l) { return l.b[3]; }))],
+                                from: 're-read of the ' + m.z.name + ' block' };
+          }).catch(function () {});
+        });
+      }, Promise.resolve()).then(function () { return out; });
+    });
+  }
+  // The big price in the layout's price block (zone with "read": "price"), read on its own: the full-photo reading
+  // loses the small cents beside big digits (16.99 read as 16 or 16.91). The whole part = the tallest marks of one
+  // colour side by side (a riyal sign in another colour is left out); the cents = the smaller marks right after it.
+  // Each part is read enlarged.
+  var PRICE_BLOCK = { side: 500, minH: 6, tall: 0.8, maxWide: 1.6, gap: 0.6, colour: 80, textH: 64, margin: 0.4,
+                      centsReach: 1.3, centsMin: 0.12, centsMax: 0.95 };
+  // Marks (connected blobs) in a part of the photo. Ink = pixels far from the part's main colour (its background), so red
+  // and black print both count. Boxes are in the small analysis image; sc = its scale to the photo.
+  function inkBlobs(img, X0, Y0, X1, Y1) {
+    var sc = Math.min(1, PRICE_BLOCK.side / Math.max(X1 - X0, Y1 - Y0)), aw = Math.max(1, Math.round((X1 - X0) * sc)), ah = Math.max(1, Math.round((Y1 - Y0) * sc));
+    var c = document.createElement('canvas'); c.width = aw; c.height = ah; var cx = c.getContext('2d');
+    cx.drawImage(img, X0, Y0, X1 - X0, Y1 - Y0, 0, 0, aw, ah);
+    var d = cx.getImageData(0, 0, aw, ah).data, N = aw * ah, bins = {}, top = -1, i, j, t;
+    var key = function (p) { return (d[4 * p] >> 5) * 64 + (d[4 * p + 1] >> 5) * 8 + (d[4 * p + 2] >> 5); };
+    for (i = 0; i < N; i++) { var k = key(i); bins[k] = (bins[k] || 0) + 1; if (top < 0 || bins[k] > bins[top]) top = k; }
+    var br = 0, bg = 0, bb = 0, bn = 0;
+    for (i = 0; i < N; i++) if (key(i) === top) { br += d[4 * i]; bg += d[4 * i + 1]; bb += d[4 * i + 2]; bn++; }
+    br /= bn; bg /= bn; bb /= bn;
+    var D = new Uint8Array(N), hist = []; for (t = 0; t < 256; t++) hist.push(0);
+    for (i = 0; i < N; i++) { D[i] = Math.min(255, Math.round(Math.hypot(d[4 * i] - br, d[4 * i + 1] - bg, d[4 * i + 2] - bb) / 1.73)); hist[D[i]]++; }
+    var sum = 0, sB = 0, wB = 0, best = 0, thr = 128;                 // Otsu threshold on the distance from the background
+    for (t = 0; t < 256; t++) sum += t * hist[t];
+    for (t = 0; t < 256; t++) {
+      wB += hist[t]; if (!wB) continue; var wF = N - wB; if (!wF) break; sB += t * hist[t];
+      var v = wB * wF * Math.pow(sB / wB - (sum - sB) / wF, 2); if (v > best) { best = v; thr = t; }
+    }
+    var lab = new Int32Array(N), comps = [], st = [];
+    for (i = 0; i < N; i++) lab[i] = D[i] > thr ? -1 : -2;            // -1 = ink not yet labelled, -2 = background
+    for (i = 0; i < N; i++) {
+      if (lab[i] !== -1) continue;
+      var o = { x0: aw, y0: ah, x1: -1, y1: -1, n: 0, r: 0, g: 0, b: 0 }; lab[i] = comps.length; comps.push(o); st.push(i);
+      while (st.length) {
+        j = st.pop(); var x = j % aw, y = (j / aw) | 0; o.n++; o.r += d[4 * j]; o.g += d[4 * j + 1]; o.b += d[4 * j + 2];
+        if (x < o.x0) o.x0 = x; if (x > o.x1) o.x1 = x; if (y < o.y0) o.y0 = y; if (y > o.y1) o.y1 = y;
+        [x > 0 ? j - 1 : -1, x < aw - 1 ? j + 1 : -1, y > 0 ? j - aw : -1, y < ah - 1 ? j + aw : -1].forEach(function (q) {
+          if (q >= 0 && lab[q] === -1) { lab[q] = lab[j]; st.push(q); }
+        });
+      }
+    }
+    comps.forEach(function (m) { m.h = m.y1 - m.y0 + 1; m.w = m.x1 - m.x0 + 1; m.edge = m.x0 <= 0 || m.y0 <= 0 || m.x1 >= aw - 1 || m.y1 >= ah - 1; m.r /= m.n; m.g /= m.n; m.b /= m.n; });
+    return { comps: comps, sc: sc };
+  }
+  function readPriceBlock(img, zm) {
+    var z = (zm || []).filter(function (q) { return q.read === 'price'; })[0];
+    if (!z) return Promise.resolve(null);
+    return warmPaddle().then(function (P) {
+      var W = img.naturalWidth || img.width, H = img.naturalHeight || img.height, PB = PRICE_BLOCK;
+      var X0 = Math.max(0, z.box[0] / 1000 * W), Y0 = Math.max(0, z.box[1] / 1000 * H), X1 = Math.min(W, z.box[2] / 1000 * W), Y1 = Math.min(H, z.box[3] / 1000 * H);
+      if (X1 - X0 < 4 || Y1 - Y0 < 4) return null;
+      var B = inkBlobs(img, X0, Y0, X1, Y1), cs = B.comps.filter(function (m) { return !m.edge && m.h >= PB.minH; });
+      if (!cs.length) return null;
+      var Hm = Math.max.apply(null, cs.map(function (m) { return m.h; }));
+      var big = cs.filter(function (m) { return m.h >= PB.tall * Hm && m.w <= PB.maxWide * m.h; }).sort(function (a, b) { return b.x1 - a.x1; });
+      if (!big.length) return null;
+      var last = big[0], h = last.h, group = [last], left = last;      // the whole part: from its last digit leftwards
+      var col = function (m) { return Math.hypot(m.r - last.r, m.g - last.g, m.b - last.b); };
+      big.slice(1).forEach(function (m) {
+        var ov = Math.min(m.y1, last.y1) - Math.max(m.y0, last.y0);
+        if (m.x1 <= left.x0 + 0.15 * h && left.x0 - m.x1 <= PB.gap * h && col(m) < PB.colour && ov > 0.5 * Math.min(m.h, h)) { group.push(m); left = m; }
+      });
+      var cents = cs.filter(function (m) {                              // the cents: smaller marks right after the last digit
+        var cy = (m.y0 + m.y1) / 2;
+        return m !== last && m.x0 >= last.x1 - 0.05 * h && m.x0 <= last.x1 + PB.centsReach * h && m.h >= PB.centsMin * h && m.h <= PB.centsMax * h && cy >= last.y0 - 0.1 * h && cy <= last.y1 + 0.1 * h;
+      });
+      var bbox = function (a) { return [X0 + Math.min.apply(null, a.map(function (m) { return m.x0; })) / B.sc, Y0 + Math.min.apply(null, a.map(function (m) { return m.y0; })) / B.sc,
+                                         X0 + (Math.max.apply(null, a.map(function (m) { return m.x1; })) + 1) / B.sc, Y0 + (Math.max.apply(null, a.map(function (m) { return m.y1; })) + 1) / B.sc]; };
+      var read = function (b) {                                         // photo px box, enlarged to ~64 px text with a white margin
+        var bh = b[3] - b[1], s = PB.textH / Math.max(1, bh), m = PB.margin * bh, c = document.createElement('canvas');
+        c.width = Math.round((b[2] - b[0] + 2 * m) * s); c.height = Math.round((bh + 2 * m) * s);
+        var x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+        x.drawImage(img, b[0] - m, b[1] - m, b[2] - b[0] + 2 * m, bh + 2 * m, 0, 0, c.width, c.height);
+        return P.main.recognize(c, NO_CACHE).then(function (r) { return westernDigits((r && r.text) || '').replace(/\n/g, ' '); });
+      };
+      var wb = bbox(group), cb = cents.length ? bbox(cents) : null;
+      var box = function (b) { return [b[0] / W * 1000, b[1] / H * 1000, b[2] / W * 1000, b[3] / H * 1000].map(Math.round); };
+      return read(wb).then(function (wt) {
+        var wm = wt.match(/(\d+)\s*\./), whole = wm ? wm[1] : (wt.match(/\d+/g) || []).join('');
+        var full = wt.replace(/,/g, '.').match(/(\d{1,4})\s?\.\s?(\d{2})(?!\d)/);   // cents printed as big as the rest: read with it
+        var fromFull = full ? { value: parseInt(full[1], 10) + '.' + full[2], box: box(wb), whole: full[1], read: wt } : null;
+        if (!whole || !cb) return fromFull;
+        return read(cb).then(function (ct) {                             // the small cents: their own read comes first
+          var after = ct.split('.').pop(), c2 = (/\d{2}/.test(after) ? after : ct).replace(/[^\d]/g, '');   // the digits after the dot
+          if (/^0\d{2}$/.test(c2)) c2 = c2.slice(1);                     // the big dot read as 0
+          if (!/^\d{2}$/.test(c2)) return fromFull;
+          return { value: parseInt(whole, 10) + '.' + c2, box: box([wb[0], Math.min(wb[1], cb[1]), cb[2], Math.max(wb[3], cb[3])]), whole: whole, read: wt + ' | ' + ct };
+        });
+      });
+    }).catch(function () { return null; });
+  }
+  // tb = the tag border (0-1000) or null: text whose centre is beyond the tag's left or right side belongs to the next tag
+  function paddleRead(img, bars, tb, colours) {
+    return warmPaddle().then(function (P) {
+      var c = toCanvas(img, PADDLE.maxSide), W = c.width, H = c.height;
+      var xr = tb ? [Math.max(0, (tb[0] - (tb[2] - tb[0]) * TAG.pad) / 1000 * W), Math.min(W, (tb[2] + (tb[2] - tb[0]) * TAG.pad) / 1000 * W)] : null;
+      return P.main.recognize(c, NO_CACHE).then(function (r1) {
+        // all text is kept here (the layout's clue words may sit anywhere); text beyond the tag's sides is dropped later,
+        // with the tag border the layout gives. Only the Arabic re-read crops stop at the label-colour sides.
+        return arabicLines(P, c, r1, xr, tb).then(function (arLines) {
+          var lines = paddleLines(r1, W, H, false).concat(arLines)
+            .sort(function (a, b) { return (a.b[1] + a.b[3]) - (b.b[1] + b.b[3]); });
+          var text = lines.map(function (l) { return l.t; }).join('\n');
+          var layout = detectLayout(text, bars || [], colours);
+          var cents = layout && PROMO_LAYOUTS.indexOf(layout.id) >= 0 ? readCents(P, img, lines) : Promise.resolve([]);   // cents cut from full resolution
+          return cents.then(function (extra) {
+            return readZones(P, c, layout, tb).then(function (zones) {
+            var geo = paddleNumbers(lines, extra);
+            var names = extractNames(lines.map(function (l) { return { text: l.t, confidence: l.c }; }));
+            var cands = Object.keys(geo).filter(function (s) { return s.indexOf('.') >= 0 && parseFloat(s) < 1000; })
+              .sort(function (a, b) { return geo[b].rh - geo[a].rh; }).slice(0, 8);
+            return { lines: lines, text: text, layout: layout, geo: geo, cands: cands, cents: extra.map(function (e) { return e.s; }),
+                     nameEn: names.en, nameAr: names.ar, nameIdx: { en: names.enIdx, ar: names.arIdx }, zones: zones };
+            });
+          });
+        });
+      });
+    });
+  }
+  // Barcode printed as digits: 12-13 digit product codes in the text (spaces inside a code allowed)
+  // Where a barcode's digits are printed: the part of the line that holds them (by character share), 0-1000 box
+  function digitsBox(lines, code) {
+    if (!code) return null;
+    var want = code.replace(/^0+/, '');
+    for (var i = 0; i < lines.length; i++) {
+      var t = westernDigits(lines[i].t), pos = [];
+      for (var j = 0; j < t.length; j++) if (/\d/.test(t[j])) pos.push(j);
+      var at = pos.map(function (p) { return t[p]; }).join('').indexOf(want);
+      if (at < 0) continue;
+      var b = lines[i].b, c0 = pos[at], c1 = pos[at + want.length - 1] + 1, w = (b[2] - b[0]) / Math.max(1, t.length);
+      return { x0: Math.round(b[0] + w * c0), y0: b[1], x1: Math.round(b[0] + w * c1), y1: b[3] };
+    }
+    return null;
+  }
+  function textGtins(lines) {
+    var out = [];
+    lines.forEach(function (l) {             // digit groups split by spaces (628 1036 567109); a price beside the code is not joined in
+      (westernDigits(l.t).match(/\d+(?:\s+\d+)*/g) || []).forEach(function (m) {
+        var g = m.split(/\s+/);
+        for (var i = 0; i < g.length; i++) for (var j = i, d = ''; j < g.length && d.length < 13; j++) { d += g[j]; if (d.length >= 12 && productGtin(d)) out.push(d); }
+      });
+    });
+    return uniqGtins(out);
+  }
+  var FIELD_HELPERS = { normalize: normalize, productGtin: productGtin, fixArabicUnits: fixArabicUnits };
+  // Fill the form from the layout fields: what the reader is sure of goes straight into the field (purple = auto)
+  function fillFromFields(f) {
+    if (!f) return;
+    function put(id, v) { if (!v || $(id).value) return; $(id).value = v; $(id).classList.add('fill'); $(id).classList.add('auto'); cur.input[id] = 'auto'; cur.auto[id] = v; }
+    put('pricePiece', f.price && f.price.value);
+    put('pricePack', f.pack && f.pack.value);
+    put('priceCarton', f.carton && f.carton.value);
+    if (f.regular && f.price && parseFloat(f.regular.value) > parseFloat(f.price.value)) { put('priceBefore', f.regular.value); $('offerBox').open = true; }
+    if (f.qty && parseInt(f.qty.value, 10) >= 2) { $('offerQty').value = f.qty.value; $('offerBox').open = true; }
+    if (f.nameEn && !cur.nameEdited.en) { $('nameEn').value = f.nameEn.value; $('nameEn').classList.add('fill'); }
+    if (f.nameAr && !cur.nameEdited.ar) { $('nameAr').value = f.nameAr.value; $('nameAr').classList.add('fill'); }
+    if (f.barcode && cur.barcodeSource !== 'photo' && cur.barcodeSource !== 'typed') setBarcode(f.barcode.value, 'tag');
+    onPriceChange();
+  }
 
   // ---------- Price fields ----------
   function setTarget(f) {
@@ -887,19 +1621,22 @@
     if (!f) return;
     renderCands([]);
     msg('priceMsg', '<span class="spin"></span> جارٍ قراءة الملصق…'); msg('layoutMsg', '');
-    cur.twoTags = false;
+    cur.twoTags = false; cur.read = {};
     if (cur.barcodeSource === 'tag') { $('barcodeVal').value = ''; cur.barcodeSource = ''; cur.gtinBox = null; refreshBarcodeCard(); }
     refreshLocation();
     var token = (cur.ocrToken = uuid());
+    if (READER === 'paddle') { paddlePhoto(f, token); return; }
     var shop = currentShop();
+    var namesDone = Promise.resolve(), photoImg = null;
     loadImage(f).then(function (o) {
-      $('priceThumb').src = o.url; $('priceThumb').style.display = 'block';
+      photoImg = o.img;
+      setThumb('priceThumb', o.url);
       cur.pricePhoto = jpeg(o.img);
-      readNames(o.img, token);                                   // runs in parallel on its own reader
+      namesDone = readNames(o.img, token);                       // runs in parallel on its own reader
 
       var needBarcode = function () { return cur.barcodeSource !== 'photo' && cur.barcodeSource !== 'typed'; };
-      // Barcode printed as bars on the tag (retail EAN/UPC only)
-      var bars = needBarcode() ? decodeBarcode(o.img, true) : Promise.resolve(null);
+      // Every bar code printed on the tag (product barcode, and on some layouts a price code)
+      var bars = needBarcode() ? readTagBars(o.img) : Promise.resolve([]);
 
       var w = warmOcr();
       if (!w) throw new Error('ocr');
@@ -914,7 +1651,9 @@
             if (cur.ocrToken !== token || learned) return;
             var cv = prepForOcr(o.img, pass.size);
             return worker.setParameters({ tessedit_pageseg_mode: pass.psm }).then(function () { return worker.recognize(cv); }).then(function (r) {
-              runs.push(parseWords((r && r.data && r.data.words) || [], cv.width, cv.height));
+              var pw = parseWords((r && r.data && r.data.words) || [], cv.width, cv.height);
+              pw.joined = gtinFromText((r && r.data && r.data.text) || '');   // digit groups "6 294011 617430": confirms bars only
+              runs.push(pw);
               if (cur.ocrToken !== token) return;
               var shown = rankCandidates(runs);
               renderCands(shown);
@@ -933,8 +1672,18 @@
       });
       return Promise.all([bars, ocr]).then(function (res) {
         if (cur.ocrToken !== token) return null;
-        var found = acceptedGtins(runs);
-        if (res[0]) found = [res[0]].concat(found.filter(function (g) { return g !== res[0]; }));
+        cur.read.bars = res[0];
+        // A bar code read from the whole photo counts only when the same number was also read as printed digits.
+        // In testing, unconfirmed bar reads included neighbouring labels, product boxes and false 8-digit codes.
+        var textSeen = [];
+        runs.forEach(function (r) {
+          (r.gtins || []).forEach(function (x) { textSeen.push(typeof x === 'string' ? x : x.g); });
+          if (r.joined) textSeen.push(r.joined);
+        });
+        var barG = uniqGtins(res[0].filter(function (b) { return (b.from === 'photo' || b.from === 'box') && productGtin(b.text); }).map(function (b) { return b.text; }))
+          .filter(function (g) { return textSeen.some(function (s) { return s.padStart(14, '0') === g.padStart(14, '0'); }); });
+        var found = barG.length ? barG : uniqGtins(acceptedGtins(runs));
+        cur.read.gtinFrom = barG.length ? 'bars+text' : (found.length ? 'text' : '');
         if (found.length || !needBarcode()) return { found: found, gtin: found[0] || null };
         msg('priceMsg', '<span class="spin"></span> تمت قراءة الأسعار — جارٍ البحث عن الباركود في الملصق…');
         var box = LAYOUT_AUTOFILL ? learnedBarcodeBox(shop) : null;
@@ -951,6 +1700,18 @@
       });
     }).then(function (r) {
       if (!r) return;
+      return namesDone.then(function () { return r; });
+    }).then(function (r) {
+      if (!r || cur.ocrToken !== token) return;
+      cur.read.cands = r.list; cur.read.gtin = r.gtin || '';
+      cur.read.geo = cur.geo; cur.read.gtinBox = cur.gtinBox;    // positions (0-1000 of the photo) for the review page
+      cur.read.layout = detectLayout(cur.read.text || '', cur.read.bars || []);
+      msg('priceMsg', '<span class="spin"></span> جارٍ قراءة حقول الملصق…');
+      return readFields(photoImg, cur.read.layout && cur.read.layout.id, cur.read.lines || [], cur.read.bars || [], r.gtin || '')
+        .then(function (fields) { cur.read.fields = fields; return r; }, function () { return r; });
+    }).then(function (r) {
+      if (!r || cur.ocrToken !== token) return;
+      window.__ps.lastRead = cur.read;                            // for the test harness
       renderCands(r.list);
       if (r.found && r.found.length >= 2) {
         // Two different product barcodes on one photo = probably two tags: ask for a retake
@@ -967,6 +1728,127 @@
       msg('priceMsg', 'تعذرت القراءة التلقائية. اكتب الأسعار يدوياً.', 'warn'); updateSave();
     });
   });
+
+  // Price-tag photo with the PaddleOCR reader: read text + bars, recognise the layout, read the fields, fill the form
+  function paddlePhoto(file, token) {
+    $('nameHint').innerHTML = '<span class="spin"></span> جارٍ قراءة الملصق…';
+    var level = null;                                              // the photo turned level, kept for the layout's colour blocks
+    loadImage(file).then(function (o) {
+      setThumb('priceThumb', o.url);
+      cur.pricePhoto = jpeg(o.img);
+      var needBarcode = cur.barcodeSource !== 'photo' && cur.barcodeSource !== 'typed';
+      var readAt = function (deg) {                                // read the tag turned by deg; boxes are in this frame
+        var src = deg ? turnCanvas(o.img, deg) : o.img;
+        cur.read.angle = deg; level = src;
+        cur.read.tagBox = tagBox(src);                             // the tag's border (label colour around the centre)
+        cur.read.colours = colourShares(src);                      // anchor colours (e.g. Themari's teal panel) for the layout
+        return (needBarcode ? readTagBars(src) : Promise.resolve([])).then(function (b) {
+          if (cur.ocrToken !== token) return null;
+          cur.read.bars = b;
+          return paddleRead(src, b, cur.read.tagBox, cur.read.colours);
+        });
+      };
+      var deg = tagAngle(o.img);
+      return readAt(deg).then(function (pr) {
+        // a wrong straightening angle (set by the goods behind the tag) can leave almost nothing readable: read as taken
+        if (!deg || !pr || pr.lines.length >= STRAIGHT.minLines || cur.ocrToken !== token) return pr;
+        return readAt(0);
+      });
+    }).then(function (pr) {
+      if (!pr || cur.ocrToken !== token) return;
+      var rd = cur.read;
+      rd.lines = pr.lines; rd.text = pr.text; rd.layout = pr.layout; rd.geo = pr.geo; rd.cents = pr.cents; rd.zones = pr.zones;
+      rd.nameEn = pr.nameEn; rd.nameAr = pr.nameAr; rd.nameIdx = pr.nameIdx; rd.cands = pr.cands; rd.reader = 'paddle';
+      // Barcode: bars from the whole photo count when the same number is printed as digits; else the printed digits
+      var tg = textGtins(pr.lines);
+      var barG = uniqGtins((rd.bars || []).filter(function (x) { return (x.from === 'photo' || x.from === 'box') && productGtin(x.text); }).map(function (x) { return x.text; }))
+        .filter(function (g) { return tg.some(function (s) { return s.padStart(14, '0') === g.padStart(14, '0'); }); });
+      var found = barG.length ? barG : tg;
+      rd.gtin = found[0] || ''; rd.gtinFrom = barG.length ? 'bars+text' : (found.length ? 'text' : '');
+      rd.gtinBox = digitsBox(pr.lines, rd.gtin);
+      var L = LAYOUTS && pr.layout && pr.layout.id ? LAYOUTS.layouts.filter(function (x) { return x.id === pr.layout.id; })[0] : null;
+      var rin = { lines: pr.lines, geo: pr.geo, bars: rd.bars || [], gtin: rd.gtin, gtinBox: rd.gtinBox, tagBox: rd.tagBox, zones: pr.zones,
+                  nameEn: pr.nameEn, nameAr: pr.nameAr, nameIdx: pr.nameIdx };
+      rd.fields = L && window.PSFields ? window.PSFields.extract(L, rin, FIELD_HELPERS) : null;
+      // The layout's colour blocks (e.g. Hala's yellow price box), grown from a field inside them: they fix the tag's sides
+      rd.blocks = {};
+      ((L && L.blocks) || []).forEach(function (bl) {
+        var f = rd.fields && rd.fields[bl.seed], b = f && f.box && level ? tagBox(level, f.box) : null;
+        var s = b && f.box, holds = s && b[0] <= s[0] + BLOCK_HOLD && b[2] >= s[2] - BLOCK_HOLD;
+        // kept when it spans the field it grew from left to right (up-down the field's box can take in the next line)
+        // and did not spill to the photo edge
+        if (holds && b[0] > BLOCK_EDGE && b[1] > BLOCK_EDGE && b[2] < 1000 - BLOCK_EDGE && b[3] < 1000 - BLOCK_EDGE) rd.blocks[bl.seed] = b;
+      });
+      rd.tagBorder = window.PSFields ? window.PSFields.border(rd.tagBox, rd.fields, L, rd.blocks) : rd.tagBox;   // border to show
+      // The layout's zones placed in that border: read the fields again, each from its own zone; the anchors found
+      // (bar codes, logo / store sign, prices) that sit in their own zone confirm the zone map
+      var zm = L && window.PSFields && level ? window.PSFields.zoneMap(L, rd.tagBorder, (level.naturalWidth || level.width) / (level.naturalHeight || level.height), LAYOUTS.wideRatio) : null;
+      if (zm) {
+        // Second reading of the fields: only the text inside the tag border's sides (the rest belongs to the next tag),
+        // and each field from its own block when the anchors confirm the block layout
+        var bw = rd.tagBorder[2] - rd.tagBorder[0], sx0 = rd.tagBorder[0] - bw * TAG.pad, sx1 = rd.tagBorder[2] + bw * TAG.pad;
+        var inSides = function (b) { var x = (b[0] + b[2]) / 2; return x >= sx0 && x <= sx1; };
+        var lines2 = pr.lines.map(function (l) { var w = (l.w || []).filter(function (x) { return inSides(x.b); }); return w.length === (l.w || []).length ? l : w.length ? { t: w.map(function (x) { return x.t; }).join(' '), c: l.c, w: w,
+          b: [Math.min.apply(null, w.map(function (x) { return x.b[0]; })), l.b[1], Math.max.apply(null, w.map(function (x) { return x.b[2]; })), l.b[3]] } : null; }).filter(Boolean);
+        var geo2 = {}; Object.keys(pr.geo).forEach(function (k) { var g = pr.geo[k]; if (inSides([g.x0, g.y0, g.x1, g.y1])) geo2[k] = g; });
+        var nm2 = extractNames(lines2.map(function (l) { return { text: l.t, confidence: l.c }; }));
+        var rin2 = Object.assign({}, rin, { lines: lines2, geo: geo2, nameEn: nm2.en, nameAr: nm2.ar, nameIdx: { en: nm2.enIdx, ar: nm2.arIdx } });
+        var first = window.PSFields.confirmZones(zm, rd.fields), strict = window.PSFields.zonesTrusted(first);
+        rd.fields = window.PSFields.extract(L, Object.assign({}, rin2, { zoneMap: zm, zoneStrict: strict }), FIELD_HELPERS);
+        rd.zoneMap = zm; rd.zoneCheck = first; rd.zoneCheck.strict = strict;
+      }
+      // The big price read again from its own block (layouts whose price zone says "read": "price"). A promo price is
+      // below the struck regular price: a riyal sign read as a leading digit is dropped; a regular price that was
+      // paired with the old (wrong) price is chosen again: the biggest-printed price above the new one
+      return (zm ? readPriceBlock(level, zm) : Promise.resolve(null)).then(function (pb) {
+        rd.priceBlock = pb;
+        if (pb && rd.fields && cur.ocrToken === token) {
+          var reg = rd.fields.regular && parseFloat(rd.fields.regular.value), cents = pb.value.split('.')[1];
+          if (reg && parseFloat(pb.value) >= reg && pb.whole.length >= 3) pb.value = parseInt(pb.whole.slice(1), 10) + '.' + cents;
+          var v = parseFloat(pb.value);
+          rd.fields.price = { value: pb.value, box: pb.box, from: 'price block read on its own' };
+          if (reg && v >= reg) {
+            var up = Object.keys(geo2).filter(function (k) { return k.indexOf('.') >= 0 && parseFloat(k) > v && v >= parseFloat(k) * 0.3; })
+              .sort(function (a, b) { return geo2[b].rh - geo2[a].rh; })[0];
+            if (up) rd.fields.regular = { value: up, box: [geo2[up].x0, geo2[up].y0, geo2[up].x1, geo2[up].y1], from: 'struck regular price (above the block price)' };
+            else delete rd.fields.regular;
+          }
+        }
+        // Every field of the layout gets its place: a field the reading missed is read again inside its own block
+        return zm ? readMissing(level, zm, rd.fields || {}) : {};
+      }).then(function (extra) {
+      if (cur.ocrToken !== token) return;
+      Object.keys(extra).forEach(function (f) { rd.fields = rd.fields || {}; rd.fields[f] = extra[f]; });
+      window.__ps.lastRead = rd;                                   // for the test harness
+      renderCands(pr.cands);
+      if (found.length >= 2) {
+        cur.twoTags = true;
+        msg('priceMsg', '⚠ يبدو أن الصورة تحتوي على ملصقين لمنتجين مختلفين. أعد تصوير ملصق المنتج المطلوب فقط.', 'err');
+      } else {
+        if (rd.fields) fillFromFields(rd.fields);
+        else {
+          if (pr.nameEn && !cur.nameEdited.en) { $('nameEn').value = pr.nameEn; $('nameEn').classList.add('fill'); }
+          if (pr.nameAr && !cur.nameEdited.ar) { $('nameAr').value = pr.nameAr; $('nameAr').classList.add('fill'); }
+          if (rd.gtin && cur.barcodeSource !== 'photo' && cur.barcodeSource !== 'typed') setBarcode(rd.gtin, 'tag');
+        }
+        var known = !!(rd.layout && rd.layout.id);
+        if (!known) {                                              // no layout for this tag yet: keep the full photo so it can be added
+          rd.layoutUnknown = true;
+          var fr = new FileReader(); fr.onload = function () { if (cur.ocrToken === token) cur.pricePhoto = fr.result; }; fr.readAsDataURL(file);
+        }
+        msg('priceMsg', !known ? 'لا يوجد قالب معروف لهذا الملصق بعد. ستُرسل صورته بدقتها الكاملة لإضافة قالبه قريباً — أدخل البيانات يدوياً وتحقق منها.'
+          : rd.fields ? 'تمت القراءة وتعبئة الحقول تلقائياً — تحقق منها قبل الحفظ.' : 'تمت القراءة. تحقق من الأسعار بالأسفل.', known ? 'ok' : 'warn');
+      }
+      $('nameHint').textContent = ($('nameEn').value || $('nameAr').value) ? 'تحقق من الاسم وصحّحه إذا لزم' : 'لم يُقرأ اسم — يمكن كتابته (اختياري)';
+      updateSave();
+      });
+    }).catch(function (e) {
+      console.warn('paddle read failed', e);
+      if (cur.ocrToken !== token) return;
+      $('nameHint').textContent = '';
+      msg('priceMsg', 'تعذرت القراءة التلقائية. اكتب الأسعار يدوياً.', 'warn'); updateSave();
+    });
+  }
 
   PRICE_FIELDS.forEach(function (f) {
     $(f).addEventListener('input', function () {
@@ -1134,6 +2016,10 @@
       regularBasis: pval('priceBefore') !== null ? (q >= 2 ? cur.basis : 'piece') : '',
       membersOnly: $('membersOnly').checked,
       layout: layoutRowsNew,
+      layoutId: cur.read.layout ? cur.read.layout.id : '',
+      appRead: JSON.stringify({ v: 2, angle: cur.read.angle || 0, layoutUnknown: !!cur.read.layoutUnknown, layout: cur.read.layout || null, fields: cur.read.fields || null, bars: cur.read.bars || [], gtin: cur.read.gtin || '',
+                                gtinFrom: cur.read.gtinFrom || '', cands: cur.read.cands || [], nameEn: cur.read.nameEn || '',
+                                nameAr: cur.read.nameAr || '', text: String(cur.read.text || '').slice(0, 4000) }),
       capturedAt: new Date().toISOString(),
       collector: collector,
       shop: currentShop(),
@@ -1165,11 +2051,12 @@
   });
 
   function resetForm() {
+    if (reloadPending) { location.reload(); return; }   // a new app version is waiting (see Boot)
     var osm = cur.osm;                       // same shop visit: keep the chosen store
     cur = freshState(); cur.osm = osm;
     ['barcodeVal', 'offerQty', 'offerUntil', 'nameEn', 'nameAr'].concat(PRICE_FIELDS).forEach(function (id) { $(id).value = ''; $(id).classList.remove('fill'); $(id).classList.remove('auto'); });
     $('membersOnly').checked = false; setBasis('piece'); msg('layoutMsg', ''); $('nameHint').textContent = '';
-    ['barcodeThumb', 'priceThumb'].forEach(function (id) { $(id).style.display = 'none'; $(id).removeAttribute('src'); });
+    ['barcodeThumb', 'priceThumb'].forEach(function (id) { setThumb(id, ''); });
     ['barcodeMsg', 'priceMsg', 'saveMsg'].forEach(function (id) { msg(id, ''); });
     $('offerBox').open = false; $('perPieceHint').textContent = '';
     setTarget('pricePiece'); renderCands([]); refreshBarcodeCard(); updateSave();
@@ -1192,7 +2079,16 @@
 
   // ---------- Boot ----------
   if (!API_OK) $('configBanner').classList.remove('hidden');
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
+  // config.js OFFLINE_CACHE: false = no service worker (the local test copy, so every read uses the newest code)
+  if ('serviceWorker' in navigator && (window.APP_CONFIG || {}).OFFLINE_CACHE !== false) navigator.serviceWorker.register('sw.js').catch(function () {});
+  // A new version took over while an older one was running: switch to it now if no entry is under way, else when the
+  // form is next cleared after a save
+  var reloadPending = false;
+  if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!cur.barcodePhoto && !cur.pricePhoto && !$('barcodeVal').value) location.reload(); else reloadPending = true;
+    });
+  }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
   window.addEventListener('online', function () { refreshNet(); sync(); loadShops(); loadLayouts(); osmLookup(); });
   window.addEventListener('offline', refreshNet);
@@ -1202,6 +2098,6 @@
   refreshNet(); renderShops(); loadShops(); loadLayouts(); showView(); loadRejected(); refreshBarcodeCard(); sync();
 
   // exposed for automated tests only
-  window.__ps = { extractNames: extractNames, predictFields: predictFields, fieldState: fieldState, parseWords: parseWords, rankCandidates: rankCandidates, validGtin: validGtin, normalize: normalize,
-                  decodeBarcode: decodeBarcode, warmOcr: warmOcr, prepForOcr: prepForOcr, queue: queue };
+  window.__ps = { tagAngle: tagAngle, turnCanvas: turnCanvas, findBars: findBars, decodeBox: decodeBox, tagBox: tagBox, readTagBars: readTagBars,detectLayout: detectLayout, productGtin: productGtin, extractNames: extractNames, predictFields: predictFields, fieldState: fieldState, parseWords: parseWords, rankCandidates: rankCandidates, validGtin: validGtin, normalize: normalize,
+                  decodeBarcode: decodeBarcode, warmOcr: warmOcr, prepForOcr: prepForOcr, queue: queue, warmPaddle: warmPaddle, toCanvas: toCanvas, readPriceBlock: readPriceBlock };
 })();

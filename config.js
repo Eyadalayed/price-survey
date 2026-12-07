@@ -4,3 +4,5 @@ window.APP_CONFIG = {
 };
 // Layout auto-fill stays off until tag-anchored matching is ready (positions are still recorded).
 window.APP_CONFIG.LAYOUT_AUTOFILL = false;
+// Tag reader: 'paddle' = PaddleOCR (English + Arabic models, files in vendor/paddle), 'tesseract' = the earlier reader.
+window.APP_CONFIG.READER = 'paddle';

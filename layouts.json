@@ -1,0 +1,2819 @@
+{
+ "version": 4,
+ "about": "Tag layout fingerprints. Each cue adds its weight w when it matches (w can be negative): 're' = regular expression tested on the tag text (lower-case, Arabic letters normalised as in normalize()); 'feature' = a bar-code fact (price_bars: a bar code whose value is a price like 6.75; bars_h_code: an upright bar code was read; bars_v_code: a sideways bar code was read; bars_none: no bar code was read). Bar groups: every layout belongs to one group (its bar codes); the group's cues are added to the layout's own cues, so the bar codes sort the tag first and the text cues pick the layout inside the group. Only bar codes that were read count: unread bar areas are too often other print (the riyal sign, dot-matrix text). The best-scoring layout wins if its score >= minScore and beats the second by >= minMargin; otherwise the layout is unknown. Cues allow common misreads of the small print (e.g. W/H read as 'wih').",
+ "minScore": 3,
+ "minMargin": 2,
+ "groups": {
+  "2H": {
+   "name": "Two upright bar codes: product + price",
+   "cues": [
+    {
+     "feature": "price_bars",
+     "w": 4
+    }
+   ]
+  },
+  "H+V": {
+   "name": "Product bar code + small sideways code",
+   "cues": [
+    {
+     "feature": "bars_v_code",
+     "w": 3
+    },
+    {
+     "feature": "price_bars",
+     "w": -3
+    }
+   ]
+  },
+  "1H": {
+   "name": "One product bar code",
+   "cues": [
+    {
+     "feature": "bars_h_code",
+     "w": 1
+    },
+    {
+     "feature": "price_bars",
+     "w": -3
+    },
+    {
+     "feature": "bars_v_code",
+     "w": -2
+    }
+   ]
+  },
+  "none": {
+   "name": "No bar code (anchors: price words, riyal sign)",
+   "cues": [
+    {
+     "feature": "bars_none",
+     "w": 1
+    },
+    {
+     "feature": "price_bars",
+     "w": -3
+    },
+    {
+     "feature": "bars_v_code",
+     "w": -3
+    }
+   ]
+  }
+ },
+ "colours": {
+  "about": "Share of the photo centre (region: left, top, right, bottom as parts of the photo) in each colour class; a layout cue {colours: {class: least share}} is met when all its classes reach their share.",
+  "region": [
+   0.2,
+   0.15,
+   0.8,
+   0.85
+  ],
+  "side": 240,
+  "classes": {
+   "teal": {
+    "hue": [
+     192,
+     212
+    ],
+    "sat": 0.2,
+    "val": 0.2
+   },
+   "yellow": {
+    "hue": [
+     40,
+     70
+    ],
+    "sat": 0.4,
+    "val": 0.5
+   }
+  }
+ },
+ "layouts": [
+  {
+   "id": "SAR-WHITE-219",
+   "name": "White label: SAR, bars at top and bottom",
+   "group": "2H",
+   "cues": [
+    {
+     "re": "\\bsar\\b",
+     "w": 3
+    },
+    {
+     "re": "\\b219\\b",
+     "w": 2
+    },
+    {
+     "re": "\\bsize\\b",
+     "w": 1
+    },
+    {
+     "re": "\\b\\d{1,2} (jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec) \\d{2}\\b",
+     "w": 3
+    }
+   ],
+   "fields": {
+    "price": [
+     {
+      "from": "price_bars",
+      "confirm": true
+     },
+     {
+      "from": "after_word",
+      "words": [
+       "sar"
+      ]
+     },
+     {
+      "from": "price_bars"
+     },
+     {
+      "from": "largest"
+     }
+    ],
+    "regular": [
+     {
+      "from": "same_as",
+      "field": "price"
+     }
+    ],
+    "barcode": [
+     {
+      "from": "product_bars"
+     },
+     {
+      "from": "app_barcode"
+     },
+     {
+      "from": "line_match",
+      "re": "\\b(\\d{12,13})\\b",
+      "group": 1
+     }
+    ],
+    "bars": [
+     {
+      "from": "product_bars"
+     }
+    ],
+    "nameEn": [
+     {
+      "from": "line_above",
+      "anchor": "@barcode",
+      "script": "latin",
+      "minWords": 2
+     },
+     {
+      "from": "name_en"
+     },
+     {
+      "from": "in_zone",
+      "script": "latin"
+     }
+    ],
+    "nameAr": [
+     {
+      "from": "line_above",
+      "anchor": "@nameEn",
+      "script": "arabic"
+     },
+     {
+      "from": "name_ar"
+     },
+     {
+      "from": "in_zone",
+      "script": "arabic"
+     }
+    ],
+    "size": [
+     {
+      "from": "size_from",
+      "fields": [
+       "nameEn",
+       "nameAr"
+      ],
+      "re": "(\\d+(\\.\\d+)?\\s*[*x×/]\\s*)*\\d+(\\.\\d+)?\\s*(ml|ltr|l|kg|gm|gr|g|pcs)\\b|(\\d+(\\.\\d+)?\\s*[*x×]\\s*)*\\d+(\\.\\d+)?\\s*(مل|لتر|جرام|غرام|جم|غ|كجم|كغ|حبه)"
+     }
+    ],
+    "date": [
+     {
+      "from": "line_match",
+      "re": "\\b(\\d{1,2} (jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec) \\d{2})\\b",
+      "group": 1
+     }
+    ]
+   },
+   "zones": [
+    {
+     "name": "store / shelf number (219)",
+     "kind": "reference",
+     "box": [
+      0.02,
+      0.1,
+      0.22,
+      0.28
+     ],
+     "fields": []
+    },
+    {
+     "name": "price bar code (Code 128 = the price)",
+     "kind": "price bars",
+     "box": [
+      0.25,
+      0.05,
+      0.8,
+      0.32
+     ],
+     "fields": [
+      "price",
+      "regular"
+     ]
+    },
+    {
+     "name": "reference number",
+     "kind": "reference",
+     "box": [
+      0.8,
+      0.1,
+      0.98,
+      0.28
+     ],
+     "fields": []
+    },
+    {
+     "name": "Arabic name",
+     "kind": "name AR",
+     "box": [
+      0.03,
+      0.28,
+      0.97,
+      0.5
+     ],
+     "fields": [
+      "nameAr",
+      "size"
+     ]
+    },
+    {
+     "name": "English name + size",
+     "kind": "name EN",
+     "box": [
+      0.05,
+      0.47,
+      0.95,
+      0.62
+     ],
+     "fields": [
+      "nameEn",
+      "size"
+     ]
+    },
+    {
+     "name": "price line: SAR + price",
+     "kind": "price",
+     "box": [
+      0.03,
+      0.6,
+      0.75,
+      0.76
+     ],
+     "fields": [
+      "price",
+      "regular"
+     ]
+    },
+    {
+     "name": "product bar code",
+     "kind": "bars",
+     "box": [
+      0.12,
+      0.68,
+      0.88,
+      0.87
+     ],
+     "fields": [
+      "bars",
+      "barcode"
+     ]
+    },
+    {
+     "name": "barcode digits",
+     "kind": "barcode digits",
+     "box": [
+      0.15,
+      0.82,
+      0.85,
+      0.95
+     ],
+     "fields": [
+      "barcode"
+     ]
+    },
+    {
+     "name": "date",
+     "kind": "date",
+     "box": [
+      0.2,
+      0.88,
+      1,
+      1.02
+     ],
+     "fields": [
+      "date"
+     ]
+    }
+   ],
+   "blocks": [
+    {
+     "seed": "bars",
+     "label": "white label",
+     "box": [
+      0.01,
+      -0.02,
+      0.99,
+      1.06
+     ],
+     "from": "4 photos"
+    },
+    {
+     "seed": "price",
+     "label": "white label",
+     "box": [
+      0.01,
+      0,
+      0.99,
+      1.02
+     ],
+     "from": "8 photos"
+    }
+   ]
+  },
+  {
+   "id": "PROMO-REGULAR-BOX",
+   "name": "Yellow promo with Regular Price box",
+   "group": "none",
+   "cues": [
+    {
+     "re": "regular\\s*price",
+     "w": 4
+    },
+    {
+     "re": "السعر\\s*العاد",
+     "w": 3
+    },
+    {
+     "re": "promotion",
+     "w": 2
+    },
+    {
+     "re": "عرض خاص",
+     "w": 2
+    },
+    {
+     "re": "العروض معك",
+     "w": 3
+    },
+    {
+     "re": "السعر الاوفر",
+     "w": 3
+    },
+    {
+     "re": "limited\\s*quantit",
+     "w": 3
+    },
+    {
+     "re": "لكل متسوق",
+     "w": 3
+    },
+    {
+     "re": "\\bpcs?\\b",
+     "w": 1
+    },
+    {
+     "re": "\\bpack\\b",
+     "w": 1
+    }
+   ],
+   "fields": {
+    "price": [
+     {
+      "from": "promo_pair",
+      "dropLead": true
+     }
+    ],
+    "regular": [
+     {
+      "from": "pair_regular"
+     },
+     {
+      "from": "under_word",
+      "words": [
+       "regular",
+       "price"
+      ]
+     }
+    ],
+    "qty": [
+     {
+      "from": "above_word",
+      "words": [
+       "pc",
+       "pcs",
+       "pack"
+      ],
+      "int": true
+     }
+    ],
+    "nameEn": [
+     {
+      "from": "name_en"
+     },
+     {
+      "from": "in_zone",
+      "script": "latin"
+     }
+    ],
+    "nameAr": [
+     {
+      "from": "name_ar"
+     },
+     {
+      "from": "in_zone",
+      "script": "arabic"
+     }
+    ],
+    "size": [
+     {
+      "from": "size_from",
+      "fields": [
+       "nameEn",
+       "nameAr"
+      ],
+      "re": "(\\d+(\\.\\d+)?\\s*[*x×/]\\s*)*\\d+(\\.\\d+)?\\s*(ml|ltr|l|kg|gm|gr|g|pcs)\\b|(\\d+(\\.\\d+)?\\s*[*x×]\\s*)*\\d+(\\.\\d+)?\\s*(مل|لتر|جرام|غرام|جم|غ|كجم|كغ|حبه)"
+     }
+    ],
+    "logo": [
+     {
+      "from": "sign_lines",
+      "re": "العروض معك|السعر الاوفر|promotion|عرض خاص"
+     }
+    ]
+   },
+   "zones": {
+    "wide": [
+     {
+      "name": "promotion banner",
+      "kind": "logo",
+      "box": [
+       0,
+       0,
+       0.7,
+       0.3
+      ],
+      "fields": [
+       "logo"
+      ]
+     },
+     {
+      "name": "regular price box",
+      "kind": "regular price",
+      "box": [
+       0.66,
+       0,
+       1,
+       0.3
+      ],
+      "fields": [
+       "regular"
+      ]
+     },
+     {
+      "name": "riyal sign",
+      "kind": "currency",
+      "box": [
+       0,
+       0.28,
+       0.26,
+       0.76
+      ],
+      "fields": []
+     },
+     {
+      "name": "big price",
+      "kind": "price",
+      "box": [
+       0.18,
+       0.24,
+       0.9,
+       0.78
+      ],
+      "fields": [
+       "price"
+      ],
+      "read": "price"
+     },
+     {
+      "name": "quantity + unit",
+      "kind": "quantity",
+      "box": [
+       0.8,
+       0.24,
+       1,
+       0.52
+      ],
+      "fields": [
+       "qty"
+      ]
+     },
+     {
+      "name": "Arabic name",
+      "kind": "name AR",
+      "box": [
+       0.03,
+       0.66,
+       0.97,
+       0.83
+      ],
+      "fields": [
+       "nameAr",
+       "size"
+      ]
+     },
+     {
+      "name": "English name + size",
+      "kind": "name EN",
+      "box": [
+       0.03,
+       0.8,
+       0.97,
+       0.94
+      ],
+      "fields": [
+       "nameEn",
+       "size"
+      ]
+     },
+     {
+      "name": "footer: SKU / references",
+      "kind": "reference",
+      "box": [
+       0,
+       0.93,
+       1,
+       1.03
+      ],
+      "fields": []
+     }
+    ],
+    "tall": [
+     {
+      "name": "Arabic name",
+      "kind": "name AR",
+      "box": [
+       0.03,
+       0.08,
+       0.97,
+       0.25
+      ],
+      "fields": [
+       "nameAr",
+       "size"
+      ]
+     },
+     {
+      "name": "English name + size",
+      "kind": "name EN",
+      "box": [
+       0.03,
+       0.2,
+       0.97,
+       0.33
+      ],
+      "fields": [
+       "nameEn",
+       "size"
+      ]
+     },
+     {
+      "name": "regular price box",
+      "kind": "regular price",
+      "box": [
+       0,
+       0.27,
+       0.56,
+       0.5
+      ],
+      "fields": [
+       "regular"
+      ]
+     },
+     {
+      "name": "quantity + unit",
+      "kind": "quantity",
+      "box": [
+       0.54,
+       0.24,
+       1,
+       0.5
+      ],
+      "fields": [
+       "qty"
+      ]
+     },
+     {
+      "name": "riyal sign",
+      "kind": "currency",
+      "box": [
+       0,
+       0.52,
+       0.32,
+       0.86
+      ],
+      "fields": []
+     },
+     {
+      "name": "big price",
+      "kind": "price",
+      "box": [
+       0,
+       0.34,
+       1,
+       0.88
+      ],
+      "fields": [
+       "price"
+      ],
+      "read": "price"
+     },
+     {
+      "name": "promotion banner",
+      "kind": "logo",
+      "box": [
+       0,
+       0.84,
+       1,
+       1.03
+      ],
+      "fields": [
+       "logo"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "WH-WHITE",
+   "name": "White label: W/H line, yellow price box",
+   "group": "1H",
+   "cues": [
+    {
+     "re": "\\bw\\s*[/\\\\il1|]\\s*h\\b",
+     "w": 4
+    },
+    {
+     "re": "\\(\\s*(ea|car)\\s*=",
+     "w": 3
+    },
+    {
+     "re": "\\b[a-c] \\d{5,7}\\b",
+     "w": 2
+    }
+   ],
+   "fields": {
+    "price": [
+     {
+      "from": "largest",
+      "prefer": "lowest"
+     }
+    ],
+    "regular": [
+     {
+      "from": "same_as",
+      "field": "price"
+     }
+    ],
+    "barcode": [
+     {
+      "from": "app_barcode"
+     },
+     {
+      "from": "product_bars",
+      "formats": [
+       "EAN_13",
+       "UPC_A",
+       "CODE_128"
+      ]
+     }
+    ],
+    "bars": [
+     {
+      "from": "product_bars",
+      "formats": [
+       "EAN_13",
+       "UPC_A",
+       "CODE_128"
+      ]
+     }
+    ],
+    "nameEn": [
+     {
+      "from": "name_en"
+     },
+     {
+      "from": "in_zone",
+      "script": "latin"
+     }
+    ],
+    "nameAr": [
+     {
+      "from": "name_ar"
+     },
+     {
+      "from": "in_zone",
+      "script": "arabic"
+     }
+    ],
+    "size": [
+     {
+      "from": "size_from",
+      "fields": [
+       "nameEn",
+       "nameAr"
+      ],
+      "re": "(\\d+(\\.\\d+)?\\s*[*x×/]\\s*)*\\d+(\\.\\d+)?\\s*(ml|ltr|l|kg|gm|gr|g|pcs)\\b|(\\d+(\\.\\d+)?\\s*[*x×]\\s*)*\\d+(\\.\\d+)?\\s*(مل|لتر|جرام|غرام|جم|غ|كجم|كغ|حبه)"
+     }
+    ]
+   },
+   "structure": {
+    "price": [
+     0.773,
+     0.845,
+     0.209,
+     0.236
+    ],
+    "regular": [
+     0.773,
+     0.845,
+     0.209,
+     0.236
+    ],
+    "barcode": [
+     0.321,
+     0.828,
+     0.394,
+     0.214
+    ],
+    "bars": [
+     0.321,
+     0.828,
+     0.394,
+     0.214
+    ]
+   },
+   "border": "structure",
+   "zones": [
+    {
+     "name": "W/H code + reference",
+     "kind": "reference",
+     "box": [
+      0.02,
+      0,
+      0.72,
+      0.16
+     ],
+     "fields": []
+    },
+    {
+     "name": "item code (C …)",
+     "kind": "reference",
+     "box": [
+      0.02,
+      0.14,
+      0.52,
+      0.3
+     ],
+     "fields": []
+    },
+    {
+     "name": "price in Arabic digits",
+     "kind": "price (Arabic digits)",
+     "box": [
+      0.58,
+      0,
+      1,
+      0.3
+     ],
+     "fields": []
+    },
+    {
+     "name": "unit: 1 EA (CAR = n EA)",
+     "kind": "unit",
+     "box": [
+      0.02,
+      0.28,
+      0.62,
+      0.42
+     ],
+     "fields": []
+    },
+    {
+     "name": "Arabic name",
+     "kind": "name AR",
+     "box": [
+      0.12,
+      0.4,
+      1,
+      0.56
+     ],
+     "fields": [
+      "nameAr",
+      "size"
+     ]
+    },
+    {
+     "name": "English name + size",
+     "kind": "name EN",
+     "box": [
+      0.08,
+      0.54,
+      1,
+      0.7
+     ],
+     "fields": [
+      "nameEn",
+      "size"
+     ]
+    },
+    {
+     "name": "product bar code + digits",
+     "kind": "bars",
+     "box": [
+      0.05,
+      0.66,
+      0.62,
+      1
+     ],
+     "fields": [
+      "bars",
+      "barcode"
+     ]
+    },
+    {
+     "name": "yellow price box",
+     "kind": "price",
+     "box": [
+      0.6,
+      0.62,
+      1,
+      1.02
+     ],
+     "fields": [
+      "price",
+      "regular"
+     ]
+    }
+   ],
+   "blocks": [
+    {
+     "seed": "price",
+     "label": "yellow price box",
+     "box": [
+      0.54,
+      0.52,
+      0.98,
+      1
+     ],
+     "from": "11 photos"
+    }
+   ]
+  },
+  {
+   "id": "WH-WHITE-UNIT",
+   "name": "White label: UnitPrice line, yellow price box",
+   "group": "1H",
+   "cues": [
+    {
+     "re": "unit\\s*pri?ce",
+     "w": 4
+    },
+    {
+     "re": "\\bper\\s+(1|100)\\s*(kg|g|l|ml)\\b",
+     "w": 3
+    },
+    {
+     "re": "\\b\\d{5,7}\\s*ea\\s*\\d{8,12}\\b",
+     "w": 2
+    }
+   ],
+   "fields": {
+    "price": [
+     {
+      "from": "largest",
+      "prefer": "lowest"
+     }
+    ],
+    "regular": [
+     {
+      "from": "same_as",
+      "field": "price"
+     }
+    ],
+    "barcode": [
+     {
+      "from": "app_barcode"
+     },
+     {
+      "from": "product_bars",
+      "formats": [
+       "EAN_13",
+       "UPC_A",
+       "CODE_128"
+      ]
+     }
+    ],
+    "bars": [
+     {
+      "from": "product_bars",
+      "formats": [
+       "EAN_13",
+       "UPC_A",
+       "CODE_128"
+      ]
+     }
+    ],
+    "nameEn": [
+     {
+      "from": "name_en"
+     },
+     {
+      "from": "in_zone",
+      "script": "latin"
+     }
+    ],
+    "nameAr": [
+     {
+      "from": "name_ar"
+     },
+     {
+      "from": "in_zone",
+      "script": "arabic"
+     }
+    ],
+    "size": [
+     {
+      "from": "size_from",
+      "fields": [
+       "nameEn",
+       "nameAr"
+      ],
+      "re": "(\\d+(\\.\\d+)?\\s*[*x×/]\\s*)*\\d+(\\.\\d+)?\\s*(ml|ltr|l|kg|gm|gr|g|pcs)\\b|(\\d+(\\.\\d+)?\\s*[*x×]\\s*)*\\d+(\\.\\d+)?\\s*(مل|لتر|جرام|غرام|جم|غ|كجم|كغ|حبه)"
+     }
+    ]
+   },
+   "zones": [
+    {
+     "name": "Arabic name",
+     "kind": "name AR",
+     "box": [
+      0.35,
+      0.02,
+      1,
+      0.24
+     ],
+     "fields": [
+      "nameAr",
+      "size"
+     ]
+    },
+    {
+     "name": "English name + size",
+     "kind": "name EN",
+     "box": [
+      0,
+      0.2,
+      0.7,
+      0.44
+     ],
+     "fields": [
+      "nameEn",
+      "size"
+     ]
+    },
+    {
+     "name": "unit price line (UnitPrice … Per 1 KG)",
+     "kind": "unit",
+     "box": [
+      0,
+      0.41,
+      0.6,
+      0.59
+     ]
+    },
+    {
+     "name": "item code + EA + reference",
+     "kind": "reference",
+     "box": [
+      0.03,
+      0.56,
+      0.52,
+      0.71
+     ]
+    },
+    {
+     "name": "product bar code + digits",
+     "kind": "bars",
+     "box": [
+      0.06,
+      0.68,
+      0.56,
+      1.02
+     ],
+     "fields": [
+      "bars",
+      "barcode"
+     ]
+    },
+    {
+     "name": "yellow price box (Arabic digits + price)",
+     "kind": "price",
+     "box": [
+      0.52,
+      0.44,
+      1,
+      1.02
+     ],
+     "fields": [
+      "price",
+      "regular"
+     ]
+    }
+   ],
+   "blocks": [
+    {
+     "seed": "price",
+     "label": "yellow price box",
+     "box": [
+      0.54,
+      0.52,
+      0.98,
+      1
+     ],
+     "from": "11 photos"
+    }
+   ]
+  },
+  {
+   "id": "SR-WHITE-STRIP",
+   "name": "White strip: SR price and Arabic-Indic price, UPC",
+   "group": "1H",
+   "cues": [
+    {
+     "re": "\\bsr\\s*\\d",
+     "w": 3
+    },
+    {
+     "re": "\\bupc\\b",
+     "w": 3
+    },
+    {
+     "re": "\\b(wl|dl|wi|w1)[.-]",
+     "w": 3
+    },
+    {
+     "re": "\\bs12\\d\\b",
+     "w": 2
+    },
+    {
+     "re": "\\b\\d{6}-0\\d\\b",
+     "w": 3
+    }
+   ],
+   "fields": {
+    "price": [
+     {
+      "from": "line_price",
+      "re": "\\bsr\\s*(\\d{1,4}\\.\\d{2})",
+      "label": "SR"
+     },
+     {
+      "from": "after_word",
+      "words": [
+       "sr"
+      ]
+     },
+     {
+      "from": "largest"
+     }
+    ],
+    "regular": [
+     {
+      "from": "same_as",
+      "field": "price"
+     }
+    ],
+    "barcode": [
+     {
+      "from": "app_barcode"
+     },
+     {
+      "from": "line_match",
+      "re": "upc\\s*(\\d{11,13})",
+      "group": 1
+     },
+     {
+      "from": "product_bars",
+      "formats": [
+       "EAN_13",
+       "UPC_A",
+       "CODE_128"
+      ]
+     }
+    ],
+    "bars": [
+     {
+      "from": "product_bars",
+      "formats": [
+       "EAN_13",
+       "UPC_A",
+       "CODE_128"
+      ]
+     }
+    ],
+    "date": [
+     {
+      "from": "line_match",
+      "re": "\\b(\\d{1,2}-?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)-?\\d{2})\\b",
+      "group": 1
+     }
+    ],
+    "nameEn": [
+     {
+      "from": "name_en"
+     },
+     {
+      "from": "in_zone",
+      "script": "latin"
+     }
+    ],
+    "nameAr": [
+     {
+      "from": "name_ar"
+     },
+     {
+      "from": "in_zone",
+      "script": "arabic"
+     }
+    ],
+    "size": [
+     {
+      "from": "size_from",
+      "fields": [
+       "nameEn",
+       "nameAr"
+      ],
+      "re": "(\\d+(\\.\\d+)?\\s*[*x×/]\\s*)*\\d+(\\.\\d+)?\\s*(ml|ltr|l|kg|gm|gr|g|pcs)\\b|(\\d+(\\.\\d+)?\\s*[*x×]\\s*)*\\d+(\\.\\d+)?\\s*(مل|لتر|جرام|غرام|جم|غ|كجم|كغ|حبه)"
+     }
+    ]
+   },
+   "zones": [
+    {
+     "name": "Arabic name",
+     "kind": "name AR",
+     "box": [
+      0,
+      0,
+      1,
+      0.3
+     ],
+     "fields": [
+      "nameAr"
+     ]
+    },
+    {
+     "name": "English name + size",
+     "kind": "name EN",
+     "box": [
+      0.03,
+      0.25,
+      1,
+      0.46
+     ],
+     "fields": [
+      "nameEn",
+      "size"
+     ]
+    },
+    {
+     "name": "SR + price",
+     "kind": "price",
+     "box": [
+      0.02,
+      0.38,
+      0.75,
+      0.66
+     ],
+     "fields": [
+      "price",
+      "regular"
+     ]
+    },
+    {
+     "name": "yellow box: price in Arabic digits, pack",
+     "kind": "price (Arabic digits)",
+     "box": [
+      0.5,
+      0.35,
+      1,
+      0.88
+     ],
+     "fields": []
+    },
+    {
+     "name": "product bar code",
+     "kind": "bars",
+     "box": [
+      0.02,
+      0.6,
+      0.42,
+      0.8
+     ],
+     "fields": [
+      "bars",
+      "barcode"
+     ]
+    },
+    {
+     "name": "UPC + barcode digits",
+     "kind": "barcode digits",
+     "box": [
+      0.02,
+      0.74,
+      0.5,
+      0.9
+     ],
+     "fields": [
+      "barcode"
+     ]
+    },
+    {
+     "name": "codes + date line",
+     "kind": "date",
+     "box": [
+      0.3,
+      0.82,
+      1,
+      1.03
+     ],
+     "fields": [
+      "date"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "THEMARI",
+   "name": "Themari price tag",
+   "group": "H+V",
+   "cues": [
+    {
+     "re": "themari",
+     "w": 5
+    },
+    {
+     "re": "ثماري",
+     "w": 4
+    },
+    {
+     "re": "\\bqty\\b",
+     "w": 1
+    },
+    {
+     "re": "upto",
+     "w": 1
+    },
+    {
+     "colours": {
+      "teal": 0.11,
+      "yellow": 0.25
+     },
+     "w": 5,
+     "label": "teal panel with a yellow price box"
+    }
+   ],
+   "fields": {
+    "price": [
+     {
+      "from": "promo_pair",
+      "dropLead": true
+     }
+    ],
+    "regular": [
+     {
+      "from": "pair_regular"
+     }
+    ],
+    "qty": [
+     {
+      "from": "after_word",
+      "words": [
+       "qty"
+      ],
+      "int": true
+     }
+    ],
+    "barcode": [
+     {
+      "from": "app_barcode"
+     },
+     {
+      "from": "product_bars",
+      "formats": [
+       "EAN_13",
+       "UPC_A",
+       "CODE_128"
+      ]
+     }
+    ],
+    "bars": [
+     {
+      "from": "product_bars",
+      "formats": [
+       "EAN_13",
+       "UPC_A",
+       "CODE_128"
+      ]
+     }
+    ],
+    "nameEn": [
+     {
+      "from": "name_en"
+     },
+     {
+      "from": "in_zone",
+      "script": "latin"
+     }
+    ],
+    "nameAr": [
+     {
+      "from": "name_ar"
+     },
+     {
+      "from": "in_zone",
+      "script": "arabic"
+     }
+    ],
+    "size": [
+     {
+      "from": "size_from",
+      "fields": [
+       "nameEn",
+       "nameAr"
+      ],
+      "re": "(\\d+(\\.\\d+)?\\s*[*x×/]\\s*)*\\d+(\\.\\d+)?\\s*(ml|ltr|l|kg|gm|gr|g|pcs)\\b|(\\d+(\\.\\d+)?\\s*[*x×]\\s*)*\\d+(\\.\\d+)?\\s*(مل|لتر|جرام|غرام|جم|غ|كجم|كغ|حبه)"
+     }
+    ],
+    "date": [
+     {
+      "from": "line_match",
+      "re": "(\\d{2}[.\\-/]\\d{2}[.\\-/]\\d{4})",
+      "group": 1
+     }
+    ],
+    "logo": [
+     {
+      "from": "sign_lines",
+      "re": "themari|ثماري"
+     }
+    ]
+   },
+   "zones": [
+    {
+     "name": "regular price (top)",
+     "kind": "regular price",
+     "box": [
+      0.18,
+      -0.03,
+      0.88,
+      0.13
+     ],
+     "fields": [
+      "regular"
+     ]
+    },
+    {
+     "name": "labels: VAT incl · Pack · per pack",
+     "kind": "unit",
+     "box": [
+      0,
+      0.09,
+      1,
+      0.16
+     ],
+     "fields": []
+    },
+    {
+     "name": "Arabic name",
+     "kind": "name AR",
+     "box": [
+      0,
+      0.155,
+      1,
+      0.225
+     ],
+     "fields": [
+      "nameAr",
+      "size"
+     ]
+    },
+    {
+     "name": "English name + size",
+     "kind": "name EN",
+     "box": [
+      0,
+      0.2,
+      1,
+      0.31
+     ],
+     "fields": [
+      "nameEn",
+      "size"
+     ]
+    },
+    {
+     "name": "Themari sign (Arabic + English)",
+     "kind": "logo",
+     "box": [
+      0,
+      0.32,
+      0.78,
+      0.53
+     ],
+     "fields": [
+      "logo"
+     ]
+    },
+    {
+     "name": "Themari logo mark",
+     "kind": "logo",
+     "box": [
+      0.76,
+      0.3,
+      1,
+      0.53
+     ],
+     "fields": []
+    },
+    {
+     "name": "yellow price box",
+     "kind": "price",
+     "box": [
+      0.06,
+      0.52,
+      0.9,
+      0.84
+     ],
+     "fields": [
+      "price",
+      "qty"
+     ],
+     "read": "price"
+    },
+    {
+     "name": "sideways code (reference)",
+     "kind": "sideways code",
+     "box": [
+      0.86,
+      0.55,
+      0.99,
+      0.78
+     ],
+     "fields": []
+    },
+    {
+     "name": "QR code + scan for offers",
+     "kind": "QR code",
+     "box": [
+      0.04,
+      0.8,
+      0.36,
+      1.02
+     ],
+     "fields": []
+    },
+    {
+     "name": "product bar code",
+     "kind": "bars",
+     "box": [
+      0.38,
+      0.8,
+      0.82,
+      0.9
+     ],
+     "fields": [
+      "bars",
+      "barcode"
+     ]
+    },
+    {
+     "name": "valid date + reference",
+     "kind": "date",
+     "box": [
+      0.3,
+      0.88,
+      1,
+      1.02
+     ],
+     "fields": [
+      "date"
+     ]
+    }
+   ],
+   "blocks": [
+    {
+     "seed": "price",
+     "label": "yellow price box",
+     "box": [
+      0.06,
+      0.54,
+      0.97,
+      0.98
+     ],
+     "from": "3 photos"
+    },
+    {
+     "seed": "logo",
+     "label": "teal Themari sign",
+     "box": [
+      0,
+      0.32,
+      1,
+      1.01
+     ],
+     "from": "5 photos"
+    },
+    {
+     "seed": "bars",
+     "label": "white bars strip",
+     "box": [
+      0.05,
+      0.53,
+      0.97,
+      0.98
+     ],
+     "from": "3 photos"
+    }
+   ]
+  },
+  {
+   "id": "YELLOW-EA-PAC-CAR",
+   "name": "Yellow label: EA / PAC / CAR (shop: شرق المدينة)",
+   "group": "none",
+   "cues": [
+    {
+     "re": "\\bea\\b",
+     "w": 1
+    },
+    {
+     "re": "\\bpac\\b",
+     "w": 3
+    },
+    {
+     "re": "\\b[cg]ar\\b(?!\\s*=)",
+     "w": 2
+    },
+    {
+     "re": "\\(\\s*(ea|car)\\s*=",
+     "w": -3
+    }
+   ],
+   "fields": {
+    "price": [
+     {
+      "from": "under_word",
+      "words": [
+       "ea"
+      ]
+     },
+     {
+      "from": "zone",
+      "number": true,
+      "cents": true,
+      "box": [
+       0,
+       0.5,
+       0.34,
+       1
+      ],
+      "label": "left (EA)"
+     }
+    ],
+    "pack": [
+     {
+      "from": "under_word",
+      "words": [
+       "pac",
+       "pag",
+       "pao"
+      ]
+     }
+    ],
+    "carton": [
+     {
+      "from": "under_word",
+      "words": [
+       "car",
+       "gar",
+       "can",
+       "cak",
+       "cae"
+      ]
+     }
+    ],
+    "nameEn": [
+     {
+      "from": "name_en"
+     },
+     {
+      "from": "in_zone",
+      "script": "latin"
+     }
+    ],
+    "nameAr": [
+     {
+      "from": "name_ar"
+     },
+     {
+      "from": "in_zone",
+      "script": "arabic"
+     }
+    ],
+    "size": [
+     {
+      "from": "size_from",
+      "fields": [
+       "nameEn",
+       "nameAr"
+      ],
+      "re": "(\\d+(\\.\\d+)?\\s*[*x×/]\\s*)*\\d+(\\.\\d+)?\\s*(ml|ltr|l|kg|gm|gr|g|pcs)\\b|(\\d+(\\.\\d+)?\\s*[*x×]\\s*)*\\d+(\\.\\d+)?\\s*(مل|لتر|جرام|غرام|جم|غ|كجم|كغ|حبه)"
+     }
+    ]
+   },
+   "structure": {
+    "price": [
+     0.129,
+     0.819,
+     0.194,
+     0.211
+    ],
+    "carton": [
+     0.876,
+     0.816,
+     0.224,
+     0.184
+    ],
+    "pack": [
+     0.484,
+     0.815,
+     0.177,
+     0.174
+    ]
+   },
+   "border": "structure",
+   "zones": [
+    {
+     "name": "English name + size",
+     "kind": "name EN",
+     "box": [
+      0.03,
+      0.04,
+      0.97,
+      0.31
+     ],
+     "fields": [
+      "nameEn",
+      "size"
+     ]
+    },
+    {
+     "name": "Arabic name",
+     "kind": "name AR",
+     "box": [
+      0.03,
+      0.3,
+      0.97,
+      0.54
+     ],
+     "fields": [
+      "nameAr",
+      "size"
+     ]
+    },
+    {
+     "name": "EA + piece price",
+     "kind": "price",
+     "box": [
+      0,
+      0.54,
+      0.31,
+      1
+     ],
+     "fields": [
+      "price"
+     ]
+    },
+    {
+     "name": "item code",
+     "kind": "reference",
+     "box": [
+      0.32,
+      0.5,
+      0.66,
+      0.62
+     ],
+     "fields": []
+    },
+    {
+     "name": "PAC + pack price",
+     "kind": "price",
+     "box": [
+      0.31,
+      0.6,
+      0.68,
+      1
+     ],
+     "fields": [
+      "pack"
+     ]
+    },
+    {
+     "name": "CAR + carton price",
+     "kind": "price",
+     "box": [
+      0.68,
+      0.54,
+      1,
+      1
+     ],
+     "fields": [
+      "carton"
+     ]
+    }
+   ],
+   "blocks": [
+    {
+     "seed": "price",
+     "label": "yellow label",
+     "box": [
+      0.03,
+      0.05,
+      0.99,
+      0.98
+     ],
+     "from": "6 photos"
+    },
+    {
+     "seed": "carton",
+     "label": "yellow label",
+     "box": [
+      0.03,
+      0.05,
+      0.99,
+      0.98
+     ],
+     "from": "6 photos"
+    },
+    {
+     "seed": "pack",
+     "label": "yellow label",
+     "box": [
+      0.02,
+      0.06,
+      0.99,
+      0.98
+     ],
+     "from": "4 photos"
+    }
+   ]
+  },
+  {
+   "id": "YELLOW-EA-PAC-MID",
+   "name": "Yellow label: EA / PAC, name in the middle (shop: شرق المدينة)",
+   "group": "none",
+   "cues": [
+    {
+     "re": "\\bea\\b",
+     "w": 1
+    },
+    {
+     "re": "\\bpac\\b",
+     "w": 3
+    },
+    {
+     "re": "^(?![\\s\\S]*\\b[cg]ar\\b)(?=[\\s\\S]*\\bpac\\b)",
+     "w": 2,
+     "label": "PAC printed and no CAR"
+    },
+    {
+     "re": "\\(\\s*(ea|car)\\s*=",
+     "w": -3
+    }
+   ],
+   "fields": {
+    "price": [
+     {
+      "from": "under_word",
+      "words": [
+       "ea"
+      ]
+     },
+     {
+      "from": "zone",
+      "number": true,
+      "cents": true,
+      "box": [
+       0,
+       0.45,
+       0.38,
+       1
+      ],
+      "label": "left (EA)"
+     }
+    ],
+    "pack": [
+     {
+      "from": "under_word",
+      "words": [
+       "pac",
+       "pag",
+       "pao"
+      ]
+     },
+     {
+      "from": "zone",
+      "number": true,
+      "cents": true,
+      "box": [
+       0.62,
+       0.45,
+       1,
+       1
+      ],
+      "label": "right (PAC)"
+     }
+    ],
+    "nameEn": [
+     {
+      "from": "zone",
+      "script": "latin",
+      "box": [
+       0.33,
+       0.12,
+       0.7,
+       0.6
+      ],
+      "label": "middle (English name)"
+     },
+     {
+      "from": "in_zone",
+      "script": "latin"
+     }
+    ],
+    "nameAr": [
+     {
+      "from": "zone",
+      "script": "arabic",
+      "name": "nameAr",
+      "reread": "ar",
+      "box": [
+       0.33,
+       0.55,
+       0.7,
+       1
+      ],
+      "label": "middle (Arabic name)"
+     },
+     {
+      "from": "in_zone",
+      "script": "arabic"
+     }
+    ],
+    "size": [
+     {
+      "from": "size_from",
+      "fields": [
+       "nameEn",
+       "nameAr"
+      ],
+      "re": "(\\d+(\\.\\d+)?\\s*[*x×/]\\s*)*\\d+(\\.\\d+)?\\s*(ml|ltr|l|kg|gm|gr|g|pcs)\\b|(\\d+(\\.\\d+)?\\s*[*x×]\\s*)*\\d+(\\.\\d+)?\\s*(مل|لتر|جرام|غرام|جم|غ|كجم|كغ|حبه)"
+     }
+    ]
+   },
+   "zones": [
+    {
+     "name": "EA + piece price",
+     "kind": "price",
+     "box": [
+      0,
+      0.3,
+      0.36,
+      0.95
+     ],
+     "fields": [
+      "price"
+     ]
+    },
+    {
+     "name": "English name + size",
+     "kind": "name EN",
+     "box": [
+      0.33,
+      0.12,
+      0.7,
+      0.58
+     ],
+     "fields": [
+      "nameEn",
+      "size"
+     ]
+    },
+    {
+     "name": "Arabic name",
+     "kind": "name AR",
+     "box": [
+      0.33,
+      0.56,
+      0.7,
+      1
+     ],
+     "fields": [
+      "nameAr",
+      "size"
+     ]
+    },
+    {
+     "name": "PAC + pack price",
+     "kind": "price",
+     "box": [
+      0.64,
+      0.3,
+      1,
+      0.95
+     ],
+     "fields": [
+      "pack"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "LULU-SAVERS",
+   "name": "Lulu savers promo",
+   "group": "none",
+   "cues": [
+    {
+     "re": "savers",
+     "w": 5
+    },
+    {
+     "re": "التوفير",
+     "w": 4
+    },
+    {
+     "re": "more for less",
+     "w": 4
+    },
+    {
+     "re": "بسعر اقل",
+     "w": 3
+    }
+   ],
+   "fields": {
+    "price": [
+     {
+      "from": "promo_pair",
+      "dropLead": true
+     }
+    ],
+    "regular": [
+     {
+      "from": "pair_regular"
+     }
+    ],
+    "nameEn": [
+     {
+      "from": "name_en"
+     },
+     {
+      "from": "in_zone",
+      "script": "latin"
+     }
+    ],
+    "nameAr": [
+     {
+      "from": "name_ar"
+     },
+     {
+      "from": "in_zone",
+      "script": "arabic"
+     }
+    ],
+    "size": [
+     {
+      "from": "size_from",
+      "fields": [
+       "nameEn",
+       "nameAr"
+      ],
+      "re": "(\\d+(\\.\\d+)?\\s*[*x×/]\\s*)*\\d+(\\.\\d+)?\\s*(ml|ltr|l|kg|gm|gr|g|pcs)\\b|(\\d+(\\.\\d+)?\\s*[*x×]\\s*)*\\d+(\\.\\d+)?\\s*(مل|لتر|جرام|غرام|جم|غ|كجم|كغ|حبه)"
+     }
+    ],
+    "logo": [
+     {
+      "from": "sign_lines",
+      "re": "savers|التوفير|لولو|more for less|بسعر اقل"
+     }
+    ]
+   },
+   "zones": {
+    "tall": [
+     {
+      "name": "LuLu savers sign",
+      "kind": "logo",
+      "box": [
+       0,
+       0,
+       1,
+       0.3
+      ],
+      "fields": [
+       "logo"
+      ]
+     },
+     {
+      "name": "regular price (struck)",
+      "kind": "regular price",
+      "box": [
+       0,
+       0.26,
+       0.68,
+       0.49
+      ],
+      "fields": [
+       "regular"
+      ]
+     },
+     {
+      "name": "riyal sign",
+      "kind": "currency",
+      "box": [
+       0,
+       0.48,
+       0.3,
+       0.76
+      ],
+      "fields": []
+     },
+     {
+      "name": "price",
+      "kind": "price",
+      "box": [
+       0.2,
+       0.44,
+       1,
+       0.78
+      ],
+      "fields": [
+       "price"
+      ],
+      "read": "price"
+     },
+     {
+      "name": "Arabic name",
+      "kind": "name AR",
+      "box": [
+       0,
+       0.74,
+       1,
+       0.89
+      ],
+      "fields": [
+       "nameAr",
+       "size"
+      ]
+     },
+     {
+      "name": "English name + size",
+      "kind": "name EN",
+      "box": [
+       0,
+       0.85,
+       1,
+       1.03
+      ],
+      "fields": [
+       "nameEn",
+       "size"
+      ]
+     }
+    ],
+    "wide": [
+     {
+      "name": "Arabic name",
+      "kind": "name AR",
+      "box": [
+       0,
+       0.13,
+       0.33,
+       0.45
+      ],
+      "fields": [
+       "nameAr",
+       "size"
+      ]
+     },
+     {
+      "name": "English name + size",
+      "kind": "name EN",
+      "box": [
+       0,
+       0.4,
+       0.33,
+       0.77
+      ],
+      "fields": [
+       "nameEn",
+       "size"
+      ]
+     },
+     {
+      "name": "regular price (struck)",
+      "kind": "regular price",
+      "box": [
+       0.31,
+       0.18,
+       0.62,
+       0.47
+      ],
+      "fields": [
+       "regular"
+      ]
+     },
+     {
+      "name": "price",
+      "kind": "price",
+      "box": [
+       0.29,
+       0.4,
+       0.76,
+       0.83
+      ],
+      "fields": [
+       "price"
+      ],
+      "read": "price"
+     },
+     {
+      "name": "LuLu savers sign",
+      "kind": "logo",
+      "box": [
+       0.72,
+       0,
+       1,
+       1
+      ],
+      "fields": [
+       "logo"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "HAPPINESS-PURPLE",
+   "name": "Happiness (loyalty) price",
+   "group": "none",
+   "cues": [
+    {
+     "re": "happiness",
+     "w": 5
+    },
+    {
+     "re": "سعاده",
+     "w": 4
+    },
+    {
+     "re": "loyalty",
+     "w": 2
+    },
+    {
+     "re": "الولاء",
+     "w": 2
+    },
+    {
+     "re": "\\bhap+i?n+e?s+",
+     "w": 3,
+     "label": "HAPPINESS (also misread HAPINES)"
+    },
+    {
+     "re": "سعاد",
+     "w": 2,
+     "label": "سعادة (also without the last letter)"
+    }
+   ],
+   "fields": {
+    "price": [
+     {
+      "from": "promo_pair",
+      "dropLead": true
+     }
+    ],
+    "regular": [
+     {
+      "from": "pair_regular"
+     }
+    ],
+    "nameEn": [
+     {
+      "from": "name_en"
+     },
+     {
+      "from": "in_zone",
+      "script": "latin"
+     }
+    ],
+    "nameAr": [
+     {
+      "from": "name_ar"
+     },
+     {
+      "from": "in_zone",
+      "script": "arabic"
+     }
+    ],
+    "size": [
+     {
+      "from": "size_from",
+      "fields": [
+       "nameEn",
+       "nameAr"
+      ],
+      "re": "(\\d+(\\.\\d+)?\\s*[*x×/]\\s*)*\\d+(\\.\\d+)?\\s*(ml|ltr|l|kg|gm|gr|g|pcs)\\b|(\\d+(\\.\\d+)?\\s*[*x×]\\s*)*\\d+(\\.\\d+)?\\s*(مل|لتر|جرام|غرام|جم|غ|كجم|كغ|حبه)"
+     }
+    ],
+    "logo": [
+     {
+      "from": "sign_lines",
+      "re": "happiness|سعاده|loyalty|الولاء|برنامج"
+     }
+    ]
+   },
+   "zones": [
+    {
+     "name": "Arabic name",
+     "kind": "name AR",
+     "box": [
+      0,
+      0.13,
+      0.31,
+      0.4
+     ],
+     "fields": [
+      "nameAr",
+      "size"
+     ]
+    },
+    {
+     "name": "English name + size",
+     "kind": "name EN",
+     "box": [
+      0,
+      0.36,
+      0.31,
+      0.72
+     ],
+     "fields": [
+      "nameEn",
+      "size"
+     ]
+    },
+    {
+     "name": "regular price (struck)",
+     "kind": "regular price",
+     "box": [
+      0.29,
+      0.13,
+      0.67,
+      0.72
+     ],
+     "fields": [
+      "regular"
+     ]
+    },
+    {
+     "name": "Happiness sign",
+     "kind": "logo",
+     "box": [
+      0.65,
+      0,
+      0.9,
+      0.34
+     ],
+     "fields": [
+      "logo"
+     ]
+    },
+    {
+     "name": "QR code",
+     "kind": "QR code",
+     "box": [
+      0.87,
+      0,
+      1,
+      0.3
+     ],
+     "fields": []
+    },
+    {
+     "name": "label: Happiness price",
+     "kind": "unit",
+     "box": [
+      0.65,
+      0.28,
+      1,
+      0.42
+     ],
+     "fields": []
+    },
+    {
+     "name": "price box: riyal + price",
+     "kind": "price",
+     "box": [
+      0.64,
+      0.36,
+      1,
+      0.76
+     ],
+     "fields": [
+      "price"
+     ],
+     "read": "price"
+    },
+    {
+     "name": "footer note (members only)",
+     "kind": "reference",
+     "box": [
+      0.64,
+      0.74,
+      1,
+      1.02
+     ],
+     "fields": []
+    }
+   ]
+  },
+  {
+   "id": "HALA-WHITE",
+   "name": "Hala Market label",
+   "group": "1H",
+   "cues": [
+    {
+     "re": "hala\\s*market",
+     "w": 5
+    },
+    {
+     "re": "اسواق\\s*هلا",
+     "w": 5
+    },
+    {
+     "re": "\\bhala\\b",
+     "w": 2
+    },
+    {
+     "re": "\\bmar[kn]e?t?\\b",
+     "w": 1
+    }
+   ],
+   "fields": {
+    "price": [
+     {
+      "from": "above_word",
+      "words": [
+       "sr"
+      ]
+     },
+     {
+      "from": "largest",
+      "prefer": "lowest"
+     }
+    ],
+    "regular": [
+     {
+      "from": "same_as",
+      "field": "price"
+     }
+    ],
+    "barcode": [
+     {
+      "from": "app_barcode"
+     },
+     {
+      "from": "product_bars",
+      "formats": [
+       "EAN_13",
+       "UPC_A",
+       "CODE_128"
+      ]
+     }
+    ],
+    "bars": [
+     {
+      "from": "product_bars",
+      "formats": [
+       "EAN_13",
+       "UPC_A",
+       "CODE_128"
+      ]
+     }
+    ],
+    "nameEn": [
+     {
+      "from": "name_en"
+     },
+     {
+      "from": "in_zone",
+      "script": "latin"
+     }
+    ],
+    "nameAr": [
+     {
+      "from": "name_ar"
+     },
+     {
+      "from": "in_zone",
+      "script": "arabic"
+     }
+    ],
+    "size": [
+     {
+      "from": "size_from",
+      "fields": [
+       "nameEn",
+       "nameAr"
+      ],
+      "re": "(\\d+(\\.\\d+)?\\s*[*x×/]\\s*)*\\d+(\\.\\d+)?\\s*(ml|ltr|l|kg|gm|gr|g|pcs)\\b|(\\d+(\\.\\d+)?\\s*[*x×]\\s*)*\\d+(\\.\\d+)?\\s*(مل|لتر|جرام|غرام|جم|غ|كجم|كغ|حبه)"
+     }
+    ],
+    "logo": [
+     {
+      "from": "sign_lines",
+      "re": "hala\\s*market|\\bhala\\b|اسواق|هلا"
+     }
+    ]
+   },
+   "blocks": [
+    {
+     "seed": "price",
+     "box": [
+      0.68,
+      0.36,
+      0.96,
+      0.93
+     ],
+     "label": "yellow price box"
+    }
+   ],
+   "zones": [
+    {
+     "name": "logo strip: HALA MARKET · أسواق هلا",
+     "kind": "logo",
+     "box": [
+      0,
+      0,
+      1,
+      0.34
+     ],
+     "fields": [
+      "logo"
+     ]
+    },
+    {
+     "name": "Arabic name + size",
+     "kind": "name AR",
+     "box": [
+      0.02,
+      0.4,
+      0.68,
+      0.63
+     ],
+     "fields": [
+      "nameAr",
+      "size"
+     ]
+    },
+    {
+     "name": "barcode digits",
+     "kind": "barcode digits",
+     "box": [
+      0.08,
+      0.58,
+      0.64,
+      0.73
+     ],
+     "fields": [
+      "barcode"
+     ]
+    },
+    {
+     "name": "product bar code",
+     "kind": "bars",
+     "box": [
+      0.08,
+      0.64,
+      0.64,
+      0.95
+     ],
+     "fields": [
+      "bars",
+      "barcode"
+     ]
+    },
+    {
+     "name": "yellow box: price + SR",
+     "kind": "price",
+     "box": [
+      0.68,
+      0.36,
+      0.96,
+      0.93
+     ],
+     "fields": [
+      "price",
+      "regular"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "LOWER-PRICE-YELLOW",
+   "name": "Lower Price promo",
+   "group": "H+V",
+   "cues": [
+    {
+     "re": "lower\\s*price",
+     "w": 5
+    },
+    {
+     "re": "سعر مخفض",
+     "w": 4
+    },
+    {
+     "re": "upto",
+     "w": 3
+    },
+    {
+     "re": "themari|ثماري",
+     "w": -4
+    },
+    {
+     "colours": {
+      "teal": 0.11,
+      "yellow": 0.25
+     },
+     "w": -4,
+     "label": "teal panel (Themari)"
+    }
+   ],
+   "fields": {
+    "price": [
+     {
+      "from": "promo_pair",
+      "dropLead": true
+     }
+    ],
+    "regular": [
+     {
+      "from": "pair_regular"
+     }
+    ],
+    "barcode": [
+     {
+      "from": "app_barcode"
+     },
+     {
+      "from": "product_bars",
+      "formats": [
+       "EAN_13",
+       "UPC_A",
+       "CODE_128"
+      ]
+     }
+    ],
+    "bars": [
+     {
+      "from": "product_bars",
+      "formats": [
+       "EAN_13",
+       "UPC_A",
+       "CODE_128"
+      ]
+     }
+    ],
+    "nameEn": [
+     {
+      "from": "name_en"
+     },
+     {
+      "from": "in_zone",
+      "script": "latin"
+     }
+    ],
+    "nameAr": [
+     {
+      "from": "name_ar"
+     },
+     {
+      "from": "in_zone",
+      "script": "arabic"
+     }
+    ],
+    "size": [
+     {
+      "from": "size_from",
+      "fields": [
+       "nameEn",
+       "nameAr"
+      ],
+      "re": "(\\d+(\\.\\d+)?\\s*[*x×/]\\s*)*\\d+(\\.\\d+)?\\s*(ml|ltr|l|kg|gm|gr|g|pcs)\\b|(\\d+(\\.\\d+)?\\s*[*x×]\\s*)*\\d+(\\.\\d+)?\\s*(مل|لتر|جرام|غرام|جم|غ|كجم|كغ|حبه)"
+     }
+    ],
+    "date": [
+     {
+      "from": "line_match",
+      "re": "(\\d{2}[.\\-/]\\d{2}[.\\-/]\\d{4})",
+      "group": 1
+     }
+    ],
+    "logo": [
+     {
+      "from": "sign_lines",
+      "re": "lower\\s*price|سعر\\s*مخفض"
+     }
+    ]
+   },
+   "zones": [
+    {
+     "name": "regular price (struck)",
+     "kind": "regular price",
+     "box": [
+      0.35,
+      -0.02,
+      0.98,
+      0.21
+     ],
+     "fields": [
+      "regular"
+     ]
+    },
+    {
+     "name": "sideways bar code",
+     "kind": "sideways code",
+     "box": [
+      0,
+      0.03,
+      0.16,
+      0.5
+     ],
+     "fields": []
+    },
+    {
+     "name": "big price",
+     "kind": "price",
+     "box": [
+      0.22,
+      0.17,
+      1,
+      0.43
+     ],
+     "fields": [
+      "price"
+     ],
+     "read": "price"
+    },
+    {
+     "name": "labels: VAT incl · each · per piece",
+     "kind": "unit",
+     "box": [
+      0.03,
+      0.4,
+      1,
+      0.48
+     ],
+     "fields": []
+    },
+    {
+     "name": "Arabic name",
+     "kind": "name AR",
+     "box": [
+      0.03,
+      0.46,
+      1,
+      0.54
+     ],
+     "fields": [
+      "nameAr",
+      "size"
+     ]
+    },
+    {
+     "name": "English name + size",
+     "kind": "name EN",
+     "box": [
+      0,
+      0.52,
+      1,
+      0.61
+     ],
+     "fields": [
+      "nameEn",
+      "size"
+     ]
+    },
+    {
+     "name": "QR code + scan for offers",
+     "kind": "QR code",
+     "box": [
+      0.03,
+      0.6,
+      0.32,
+      0.77
+     ],
+     "fields": []
+    },
+    {
+     "name": "product bar code",
+     "kind": "bars",
+     "box": [
+      0.38,
+      0.6,
+      0.86,
+      0.7
+     ],
+     "fields": [
+      "bars",
+      "barcode"
+     ]
+    },
+    {
+     "name": "valid date + reference",
+     "kind": "date",
+     "box": [
+      0.33,
+      0.65,
+      1,
+      0.76
+     ],
+     "fields": [
+      "date"
+     ]
+    },
+    {
+     "name": "LOWER PRICE banner",
+     "kind": "logo",
+     "box": [
+      0,
+      0.75,
+      1,
+      1.02
+     ],
+     "fields": [
+      "logo"
+     ]
+    }
+   ],
+   "blocks": [
+    {
+     "seed": "bars",
+     "label": "white bars strip",
+     "box": [
+      0.01,
+      0.01,
+      1.01,
+      0.76
+     ],
+     "from": "2 photos"
+    },
+    {
+     "seed": "logo",
+     "label": "red banner",
+     "box": [
+      0.06,
+      0.73,
+      1,
+      0.98
+     ],
+     "from": "2 photos"
+    }
+   ]
+  }
+ ],
+ "wideRatio": 1.1
+}
