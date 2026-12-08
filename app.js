@@ -62,18 +62,23 @@
     req.onsuccess = function () { resolve(req.result); };
     req.onerror = function () { reject(req.error); };
   });
-  function qTx(mode, fn) {
+  function qTx(mode, fn, abortFails) {
     return dbp.then(function (db) {
       return new Promise(function (res, rej) {
         var tx = db.transaction('queue', mode), st = tx.objectStore('queue'), out;
         var r = fn(st); if (r) r.onsuccess = function () { out = r.result; };
         tx.oncomplete = function () { res(out); }; tx.onerror = function () { rej(tx.error); };
+        if (abortFails) tx.onabort = tx.onerror;   // quick mode: a write the phone aborts (e.g. storage full) fails too
       });
     });
   }
   var queue = {
     add: function (e) { return qTx('readwrite', function (s) { return s.put(e); }); },
+    addQuick: function (e) { return qTx('readwrite', function (s) { return s.put(e); }, true); },   // never waits forever
     all: function () { return qTx('readonly', function (s) { return s.getAll(); }); },
+    get: function (id) { return qTx('readonly', function (s) { return s.get(id); }); },
+    // every entry in turn, one in memory at a time (a quick entry holds its full-size photo): fn keeps what it needs
+    each: function (fn) { return qTx('readonly', function (s) { var r = s.openCursor(); r.onsuccess = function () { if (r.result) { fn(r.result.value); r.result.continue(); } }; }); },
     del: function (id) { return qTx('readwrite', function (s) { return s.delete(id); }); },
     count: function () { return qTx('readonly', function (s) { return s.count(); }); }
   };
@@ -105,15 +110,17 @@
   function sync() {
     if (syncing || !API_OK || !navigator.onLine) return Promise.resolve();
     syncing = true;
-    return queue.all().then(function (items) {
-      items = items.filter(function (it) { return !it.rejected; });
+    var items = [];                                          // id and time only: each entry is read just before it is sent
+    return queue.each(function (it) { if (!it.rejected) items.push({ id: it.id, capturedAt: it.capturedAt }); }).then(function () {
       items.sort(function (a, b) { return a.capturedAt < b.capturedAt ? -1 : 1; });
       var sent = 0, refused = 0;
-      return items.reduce(function (p, item) {
-        return p.then(function () {
+      return items.reduce(function (p, ref) {
+        return p.then(function () { return queue.get(ref.id); }).then(function (item) {
+          if (!item) return;                                 // gone meanwhile (e.g. sent by another open copy of the app)
           return api({ action: 'submit', entry: item }).then(function (res) {
             if (res && res.ok) { sent++; return queue.del(item.id); }
-            if (res && REJECT_MSG.hasOwnProperty(res.error)) {
+            // a quick entry is refused only by a server not yet updated for quick mode: sent again later
+            if (res && REJECT_MSG.hasOwnProperty(res.error) && item.mode !== 'quick') {
               item.rejected = { error: res.error, at: new Date().toISOString() };
               return queue.add(item).then(function () { refused++; rejected.push(item); });
             }
@@ -154,8 +161,9 @@
     });
   }
   function loadRejected() {
-    queue.all().then(function (items) {
-      rejected = items.filter(function (it) { return it.rejected; });
+    var found = [];                                          // only the refused entries are kept
+    queue.each(function (it) { if (it.rejected) found.push(it); }).then(function () {
+      rejected = found;
       renderRejected(); refreshQueuePill();
     });
   }
@@ -1053,9 +1061,8 @@
     if (!API_OK || !navigator.onLine) return;
     fetch(API + '?action=layouts').then(function (r) { return r.json(); }).then(function (res) {
       if (!res || !res.ok) return;
-      return queue.all().then(function (items) {               // keep this phone's not-yet-uploaded examples
-        var pending = [];
-        items.forEach(function (it) { (it.layout || []).forEach(function (r) { pending.push(r); }); });
+      var pending = [];                                        // keep this phone's not-yet-uploaded examples (one entry in memory at a time)
+      return queue.each(function (it) { (it.layout || []).forEach(function (r) { pending.push(r); }); }).then(function () {
         var ids = {}; res.rows.forEach(function (r) { ids[r.id] = 1; });
         LS.set('layouts', res.rows.concat(pending.filter(function (r) { return !ids[r.id]; })));
       });
@@ -1146,7 +1153,8 @@
 
   // ---------- Layout recognition (fingerprints in layouts.json) ----------
   var LAYOUTS = null;
-  fetch('layouts.json').then(function (r) { return r.json(); }).then(function (j) { LAYOUTS = j; }).catch(function () {});
+  function fetchLayouts() { return fetch('layouts.json').then(function (r) { return r.json(); }).then(function (j) { LAYOUTS = j; }).catch(function () {}); }
+  var layoutsP = fetchLayouts();   // quick mode waits for it, and fetches it again when it failed
   // Bar-code facts used by the layout groups: only codes that were read count (unread bar areas are often other print)
   function barFeatures(bars) {
     var price = function (b) { return /^\d{1,4}\.\d{2}$/.test(b.text); };
@@ -1322,6 +1330,7 @@
     if (paddleP) return paddleP;
     paddleP = import('./' + PADDLE.dir + 'paddle.bundle.mjs').then(function (m) {
       m.ort.env.wasm.wasmPaths = new URL(PADDLE.dir, location.href).href;
+      m.ort.env.wasm.proxy = true;   // the models run in a background worker: the page stays responsive during a read
       var M = PADDLE.models, sess = { executionProviders: ['wasm'] };
       var main = new m.PaddleOcrService({ session: sess, model: { detection: M + 'PP-OCRv6_small_det.ort', recognition: M + 'PP-OCRv6_small_rec.ort', charactersDictionary: M + 'ppocrv6_dict.txt' } });
       var ar = new m.PaddleOcrService({ session: sess, model: { detection: M + 'PP-OCRv6_small_det.ort', recognition: M + 'arabic_PP-OCRv5_mobile_rec_infer.onnx', charactersDictionary: M + 'ppocrv5_arabic_dict.txt' } });
@@ -1780,7 +1789,7 @@
     });
   }
 
-  $('priceBtn').addEventListener('click', function () { $('priceFile').click(); });
+  $('priceBtn').addEventListener('click', function () { if (quickMode) return quickPick('quickFile'); $('priceFile').click(); });
   // Tag photos picked from the gallery (one or more): read one at a time; the collector checks the fields and saves, then
   // the next photo opens. Each goes through the same reading as a camera photo (fed to the priceFile input).
   var batch = { files: [], i: 0 }, galleryFeed = false;
@@ -1795,10 +1804,11 @@
     showBatch(); dt.items.add(f);
     galleryFeed = true; $('priceFile').files = dt.files; $('priceFile').dispatchEvent(new Event('change'));
   }
-  $('galleryBtn').addEventListener('click', function () { $('galleryFile').click(); });
+  $('galleryBtn').addEventListener('click', function () { if (quickMode) return quickPick('galleryFile'); $('galleryFile').click(); });
   $('galleryFile').addEventListener('change', function () {
     var fs = Array.prototype.slice.call(this.files || []); this.value = '';
     if (!fs.length) return;
+    if (quickMode) { quickAdd(fs, true); return; }             // quick mode: stored and read in the background
     if (formHasData() && !window.confirm('سيُمسح الإدخال الحالي غير المحفوظ. متابعة؟')) return;
     batch = { files: [], i: 0 }; clearForm();
     batch = { files: fs, i: 0 }; nextFromBatch();
@@ -1811,6 +1821,7 @@
     var dt = new DataTransfer(); dt.items.add(f); $('barcodeFile').files = dt.files; $('barcodeFile').dispatchEvent(new Event('change'));
   });
 
+  // Checked reading in both modes: the quick camera uses its own input (quickFile); test pages (review.html) feed photos here
   $('priceFile').addEventListener('change', function () {
     var f = this.files && this.files[0]; this.value = '';
     if (!f) return;
@@ -1931,36 +1942,30 @@
     });
   });
 
-  // Price-tag photo with the PaddleOCR reader: read text + bars, recognise the layout, read the fields, fill the form
-  function paddlePhoto(file, token) {
-    $('nameHint').innerHTML = '<span class="spin"></span> جارٍ قراءة الملصق…';
+  // The tag reading itself, the same in both modes (PaddleOCR): straighten, bars, text, layout, fields, unit. Fills rd
+  // (the read record) and returns {pr, found}; null when alive() turns false (a newer photo replaced this one)
+  function paddleTag(img, rd, alive) {
     var level = null;                                              // the photo turned level, kept for the layout's colour blocks
-    loadImage(file).then(function (o) {
-      if (cur.ocrToken !== token) return null;
-      setThumb('priceThumb', o.url);
-      cur.pricePhoto = jpeg(o.img);
-      var readAt = function (deg) {                                // read the tag turned by deg; boxes are in this frame
-        var src = deg ? turnCanvas(o.img, deg) : o.img;
-        cur.read.angle = deg; level = src;
-        cur.read.tagBox = tagBox(src);                             // the tag's border (label colour around the centre)
-        cur.read.colours = colourShares(src);                      // anchor colours (e.g. Themari's teal panel) for the layout
-        // the bars are read even when the barcode is already typed or photographed: they also place the tag's border and
-        // layout (the barcode found is used only when the collector has not given one)
-        return readTagBars(src).then(function (b) {
-          if (cur.ocrToken !== token) return null;
-          cur.read.bars = b;
-          return paddleRead(src, b, cur.read.tagBox, cur.read.colours);
-        });
-      };
-      var deg = tagAngle(o.img);
-      return readAt(deg).then(function (pr) {
-        // a wrong straightening angle (set by the goods behind the tag) can leave almost nothing readable: read as taken
-        if (!deg || !pr || pr.lines.length >= STRAIGHT.minLines || cur.ocrToken !== token) return pr;
-        return readAt(0);
+    var readAt = function (deg) {                                  // read the tag turned by deg; boxes are in this frame
+      var src = deg ? turnCanvas(img, deg) : img;
+      rd.angle = deg; level = src;
+      rd.tagBox = tagBox(src);                                     // the tag's border (label colour around the centre)
+      rd.colours = colourShares(src);                              // anchor colours (e.g. Themari's teal panel) for the layout
+      // the bars are read even when the barcode is already typed or photographed: they also place the tag's border and
+      // layout (the barcode found is used only when the collector has not given one)
+      return readTagBars(src).then(function (b) {
+        if (!alive()) return null;
+        rd.bars = b;
+        return paddleRead(src, b, rd.tagBox, rd.colours);
       });
+    };
+    var deg = tagAngle(img);
+    return readAt(deg).then(function (pr) {
+      // a wrong straightening angle (set by the goods behind the tag) can leave almost nothing readable: read as taken
+      if (!deg || !pr || pr.lines.length >= STRAIGHT.minLines || !alive()) return pr;
+      return readAt(0);
     }).then(function (pr) {
-      if (!pr || cur.ocrToken !== token) return;
-      var rd = cur.read;
+      if (!pr || !alive()) return null;
       rd.lines = pr.lines; rd.text = pr.text; rd.layout = pr.layout; rd.geo = pr.geo; rd.cents = pr.cents; rd.zones = pr.zones;
       rd.nameEn = pr.nameEn; rd.nameAr = pr.nameAr; rd.nameIdx = pr.nameIdx; rd.cands = pr.cands; rd.reader = 'paddle';
       // Barcode: bars from the whole photo count when the same number is printed as digits; else the printed digits
@@ -2006,7 +2011,7 @@
       // paired with the old (wrong) price is chosen again: the biggest-printed price above the new one
       return (zm ? readPriceBlock(level, zm) : Promise.resolve(null)).then(function (pb) {
         rd.priceBlock = pb;
-        if (pb && rd.fields && cur.ocrToken === token) {
+        if (pb && rd.fields && alive()) {
           var reg = rd.fields.regular && parseFloat(rd.fields.regular.value), cents = pb.value.split('.')[1];
           if (reg && parseFloat(pb.value) >= reg && pb.whole.length >= 3) pb.value = parseInt(pb.whole.slice(1), 10) + '.' + cents;
           var v = parseFloat(pb.value);
@@ -2021,10 +2026,27 @@
         // Every field of the layout gets its place: a field the reading missed is read again inside its own block
         return zm ? readMissing(level, zm, rd.fields || {}) : {};
       }).then(function (extra) {
-      if (cur.ocrToken !== token) return;
-      Object.keys(extra).forEach(function (f) { rd.fields = rd.fields || {}; rd.fields[f] = extra[f]; });
-      var pu = !L || !window.PSFields ? { unit: 'piece', from: 'none' } : L.prices === 'all' ? { unit: 'all', from: 'layout' } : window.PSFields.priceUnit(L, rd, LAYOUTS.units, FIELD_HELPERS);
-      rd.unit = pu.unit; rd.unitFrom = pu.from;
+        if (!alive()) return null;
+        Object.keys(extra).forEach(function (f) { rd.fields = rd.fields || {}; rd.fields[f] = extra[f]; });
+        var pu = !L || !window.PSFields ? { unit: 'piece', from: 'none' } : L.prices === 'all' ? { unit: 'all', from: 'layout' } : window.PSFields.priceUnit(L, rd, LAYOUTS.units, FIELD_HELPERS);
+        rd.unit = pu.unit; rd.unitFrom = pu.from;
+        return { pr: pr, found: found };
+      });
+    });
+  }
+
+  // Price-tag photo with the PaddleOCR reader (checked mode): read the tag (paddleTag), then fill the form
+  function paddlePhoto(file, token) {
+    $('nameHint').innerHTML = '<span class="spin"></span> جارٍ قراءة الملصق…';
+    var alive = function () { return cur.ocrToken === token; };   // false once a newer photo replaced this one
+    loadImage(file).then(function (o) {
+      if (!alive()) return null;
+      setThumb('priceThumb', o.url);
+      cur.pricePhoto = jpeg(o.img);
+      return paddleTag(o.img, cur.read, alive);
+    }).then(function (r) {
+      if (!r || !alive()) return;
+      var rd = cur.read, pr = r.pr, found = r.found;
       window.__ps.lastRead = rd;                                   // for the test harness
       renderCands(pr.cands);
       if (found.length >= 2) {
@@ -2048,7 +2070,6 @@
       $('nameHint').textContent = ($('nameEn').value || $('nameAr').value) ? 'تحقق من الاسم وصحّحه إذا لزم' : 'لم يُقرأ اسم — يمكن كتابته (اختياري)';
       cur.reading = false; askNext();
       updateSave();
-      });
     }).catch(function (e) {
       console.warn('paddle read failed', e);
       if (cur.ocrToken !== token) return;
@@ -2232,13 +2253,15 @@
     return 'mixed';
   }
 
+  function freshLoc(fromGallery) { return loc && (Date.now() - loc.t) < 5 * 60 * 1000 && !fromGallery; }   // ignore locations older than 5 min, and for gallery photos
   $('saveBtn').addEventListener('click', function () {
-    var fresh = loc && (Date.now() - loc.t) < 5 * 60 * 1000 && !cur.fromGallery; // ignore locations older than 5 min, and for gallery photos
+    var fresh = freshLoc(cur.fromGallery);
     var q = parseInt($('offerQty').value, 10);
     var entryId = uuid();
     var layoutRowsNew = layoutRowsForEntry(entryId, currentShop());
     var entry = {
       id: entryId,
+      mode: 'checked',
       nameEn: $('nameEn').value.trim(),
       nameAr: $('nameAr').value.trim(),
       regularBasis: pval('priceBefore') !== null ? (q >= 2 ? cur.basis : 'piece') : '',
@@ -2285,7 +2308,7 @@
 
   function batchOn() { return batch.files.length > 0 && batch.i < batch.files.length; }   // gallery photos still to open
   function resetForm() {
-    if (reloadPending && !batchOn()) { location.reload(); return; }   // a new app version is waiting (see Boot)
+    if (reloadPending && !batchOn() && !quickWaiting()) { location.reload(); return; }   // a new app version is waiting (see Boot)
     clearForm();
     if (batch.files.length) nextFromBatch();               // gallery photos: open the next one
   }
@@ -2303,6 +2326,230 @@
     $('offerBox').open = false; $('perPieceHint').textContent = '';
     setUnit('piece'); setTarget('pricePiece'); renderCands([]); refreshBarcodeCard(); updateSave();
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  // ---------- Quick mode ----------
+  // The collector only takes photos. Each photo is stored on the phone first (its own database), then read in the
+  // background one at a time, oldest first, with the same reader as the checked mode (paddleTag), and put in the upload
+  // queue exactly as read: no questions, no checks, no Layouts rows. The stored photo is deleted only after its entry is
+  // in the queue; a photo read again after the app was closed keeps its entry id, so it is saved once.
+  var QUICK_UI = READER === 'paddle' && !!$('quickBox');           // the page has the quick-mode parts (index.html v5.3+)
+  var quickMode = QUICK_UI && !!LS.get('quickMode', !!(window.APP_CONFIG || {}).QUICK_MODE_DEFAULT);
+  var quick = { busy: false, again: false, count: 0, saved: 0, now: null, paused: false,   // count: photos stored, the one being read included
+                adding: 0, fails: 0, stopped: false, timer: null, pick: null };      // adding: store writes under way; fails: failed passes in a row
+  var photoDb = new Promise(function (resolve, reject) {
+    var req = indexedDB.open('price-survey-photos', 1);
+    req.onupgradeneeded = function () { req.result.createObjectStore('photos', { keyPath: 'id' }).createIndex('order', ['added', 'n']); };
+    req.onsuccess = function () { resolve(req.result); };
+    req.onerror = function () { reject(req.error); };
+  });
+  function pTx(mode, fn) {
+    return photoDb.then(function (db) {
+      return new Promise(function (res, rej) {
+        var tx = db.transaction('photos', mode), out;
+        fn(tx.objectStore('photos'), function (v) { out = v; });
+        tx.oncomplete = function () { res(out); }; tx.onerror = tx.onabort = function () { rej(tx.error); };   // abort: e.g. the phone is full
+      });
+    });
+  }
+  var photoStore = {
+    addAll: function (items) { return pTx('readwrite', function (s) { items.forEach(function (it) { s.add(it); }); }); },   // all or none
+    oldest: function () { return pTx('readonly', function (s, set) { var r = s.index('order').openCursor(); r.onsuccess = function () { set(r.result ? r.result.value : null); }; }); },
+    del: function (id) { return pTx('readwrite', function (s) { s.delete(id); }); },
+    count: function () { return pTx('readonly', function (s, set) { var r = s.count(); r.onsuccess = function () { set(r.result); }; }); }
+  };
+  function quickWaiting() { return quick.busy || quick.count > 0 || quick.adding > 0; }
+  // Camera or gallery button in quick mode: a shop is needed first, so no photo taken is refused afterwards
+  function quickPick(id) {
+    if (!currentShop()) { msg('quickMsg', 'اختر المتجر أولاً، ثم صوّر.', 'err'); toast('اختر المتجر أولاً'); return; }
+    quick.pick = { shop: currentShop(), osm: cur.osm };   // kept: the shop list can be rebuilt while the camera is open (loadShops)
+    msg('quickMsg', '');
+    if (id === 'quickFile') refreshLocation();
+    $(id).click();
+  }
+  // New photos: stored at once with the shop, collector, time and place of the shot (gallery: the photo's own time, no place)
+  function quickAdd(files, fromGallery) {
+    var p = currentShop() ? { shop: currentShop(), osm: cur.osm } : quick.pick || {};   // empty list: the shop when the camera opened
+    var shop = p.shop, now = Date.now(), fresh = freshLoc(fromGallery);
+    if (!files.length) return Promise.resolve();
+    if (!shop) { msg('quickMsg', 'اختر المتجر أولاً، ثم صوّر.', 'err'); return Promise.resolve(); }
+    var items = files.map(function (f, i) {
+      return { id: uuid(), file: f, shop: shop, collector: collector, osmId: p.osm ? p.osm.id : '', osmName: p.osm ? p.osm.name : '',
+               capturedAt: new Date(fromGallery && f.lastModified ? f.lastModified : now).toISOString(),
+               lat: fresh ? loc.lat : null, lng: fresh ? loc.lng : null, accuracy: fresh ? loc.accuracy : null,
+               fromGallery: !!fromGallery, added: now, n: i };
+    });
+    quick.adding++;                                       // a version reload waits for this write (quickWaiting)
+    return photoStore.addAll(items).then(function () {
+      quick.adding--; quick.count += items.length; msg('quickMsg', '');
+      toast('✔ استُلمت: ' + items.length + ' 📷 — تُقرأ في الخلفية');
+      renderQuick(); quickLoop();
+    }, function (e) {
+      quick.adding--;
+      console.warn('photo store failed', e);
+      msg('quickMsg', 'تعذر حفظ الصورة على الجهاز. صوّرها مرة أخرى.', 'err');
+    });
+  }
+  // The reader is ready: layouts.json (fetched again if it failed), fields.js and PaddleOCR. If not, the photos stay stored
+  function quickReady() {
+    return layoutsP.then(function () { if (!LAYOUTS) layoutsP = fetchLayouts(); return layoutsP; }).then(function () {
+      if (!LAYOUTS || !window.PSFields) throw new Error('layouts.json or fields.js not loaded');
+      return warmPaddle();
+    });
+  }
+  // One stored photo at a time, oldest first. A new photo only joins the store: it never stops or changes the read under way.
+  function quickLoop() {
+    if (quick.busy) { quick.again = true; return; }       // looked again when this pass ends (a photo stored just now)
+    quick.busy = true; quick.again = false; quick.stopped = false; clearTimeout(quick.timer);
+    var it = null;
+    Promise.all([photoStore.oldest(), photoStore.count()]).then(function (r) {
+      it = r[0]; quick.count = r[1];
+      if (!it) return null;
+      quick.now = it; quick.paused = false; keepAwake(true); renderQuick();
+      // the layouts and the reader are ready first: a reader that cannot start keeps the photos for later
+      return quickReady().then(function () { return quickRead(it); }, function (e) { quick.paused = true; throw e; });
+    }).then(function (entry) {
+      if (!entry) return;
+      return queue.addQuick(entry).then(function () { return photoStore.del(it.id); }).then(function () {
+        quick.saved++; quick.count = Math.max(0, quick.count - 1); refreshQueuePill(); sync();
+        if (quick.fails) { quick.fails = 0; msg('quickMsg', ''); }   // saved after a failed pass: its message goes
+      });
+    }).then(function () {
+      quick.busy = false; quick.now = null;
+      if (it || quick.again) quickLoop(); else quickIdle();
+    }).catch(function (e) {
+      // tried again after a pause (config QUICK_RETRY_MS), up to QUICK_RETRY_MAX failed passes in a row; then when the app is opened again
+      var C = window.APP_CONFIG || {}, retry = ++quick.fails <= (C.QUICK_RETRY_MAX || 0);
+      console.warn('quick mode stopped', e);
+      quick.busy = false; quick.now = null; quick.stopped = !retry; if (!retry) keepAwake(false);   // screen kept on for the retry
+      if (retry) quick.timer = setTimeout(quickLoop, C.QUICK_RETRY_MS);
+      msg('quickMsg', (quick.paused ? 'تعذر تشغيل قارئ الملصقات.' : 'تعذر الحفظ على الجهاز.') + ' الصور محفوظة على الجهاز، وستُعاد المحاولة ' +
+        (retry ? 'بعد قليل.' : 'عند العودة إلى التطبيق.'), 'err');
+      renderQuick();
+    });
+  }
+  function quickIdle() {                                  // nothing waits: the screen may sleep; a waiting new version starts now
+    keepAwake(false); renderQuick();
+    if (reloadPending && canReload()) location.reload();
+  }
+  // A stored photo's own bytes as a data URL, full size as taken (null when the phone cannot read them)
+  function fileData(file) {
+    return new Promise(function (res) {
+      var fr = new FileReader();
+      fr.onload = function () { res(fr.result); }; fr.onerror = function () { res(null); };
+      fr.readAsDataURL(file);
+    });
+  }
+  // Read one stored photo and build its entry. Nothing is refused: a photo that fails to open or to read is saved too.
+  // The photo sent is the original file (fileData), also when the app could not open it; photo_failed = not opened or no bytes
+  function quickRead(it) {
+    var rd = {}, flags = [], url = null;
+    return loadImage(it.file).then(function (o) {
+      url = o.url;
+      return Promise.resolve().then(function () {
+        return paddleTag(o.img, rd, function () { return true; });           // a quick read is never replaced
+      }).then(function (r) { if (r && r.found.length >= 2) flags.push('two_tags'); },
+              function (e) { console.warn('quick read failed', e); rd.error = String(e && e.message || e); flags.push('read_failed'); });
+    }, function () { flags.push('photo_failed'); }).then(function () {
+      if (url) URL.revokeObjectURL(url);
+      return fileData(it.file);                           // after the read, so the reader and this copy are not in memory together
+    }).then(function (photo) {
+      if (!photo && flags.indexOf('photo_failed') < 0) flags.push('photo_failed');
+      return quickEntry(it, rd, photo, flags);
+    });
+  }
+  // The entry exactly as read, with none of the form's checks: names, barcode and prices where the checked mode puts them
+  // right after the read. notRead = what the app did not read, then what went wrong.
+  function quickEntry(it, rd, photo, flags) {
+    var f = rd.fields, val = function (k) { return f && f[k] && f[k].value ? f[k].value : ''; };
+    var num = function (v) { return v === '' ? null : /^\d+(\.\d+)?$/.test(v) ? parseFloat(v) : v; };   // a number; other text kept as read
+    var unitRead = !!rd.unitFrom && rd.unitFrom !== 'none', bars = val('bars');
+    var e = { id: it.id, mode: 'quick', collector: it.collector, shop: it.shop, osmId: it.osmId, osmName: it.osmName,
+              capturedAt: it.capturedAt, lat: it.lat, lng: it.lng, accuracy: it.accuracy, fromGallery: it.fromGallery,
+              nameEn: f ? val('nameEn') : (rd.nameEn || ''), nameAr: f ? val('nameAr') : (rd.nameAr || ''),
+              barcode: f ? val('barcode') || (bars && productGtin(bars) ? bars : '') : (rd.gtin || ''),
+              pricePiece: null, pricePack: null, priceCarton: null, priceBundle: null,
+              priceBefore: num(val('regular')), offerQty: num(val('qty')), offerUntil: '', membersOnly: '', regularBasis: '',   // not read in quick mode: blank
+              priceUnit: unitRead ? rd.unit : '', priceInput: 'auto', skipped: '', layout: [], layoutId: rd.layout ? rd.layout.id : '',
+              barcodePhoto: null, pricePhoto: photo,
+              appVersion: window.APP_VERSION, reader: 'rules' };     // reader: 'rules' = layout rules over PaddleOCR ('model' later)
+    e[rd.unit === 'all' || !UNIT_FIELD[rd.unit] ? 'pricePiece' : UNIT_FIELD[rd.unit]] = num(val('price'));
+    if (rd.unit === 'all') { e.pricePack = num(val('pack')); e.priceCarton = num(val('carton')); }
+    e.barcodeSource = e.barcode ? 'tag' : '';
+    var nr = [];
+    if (!e.nameEn && !e.nameAr) nr.push('name');
+    if (!e.barcode) nr.push('barcode');
+    if (!unitRead) nr.push('unit');
+    if (SALE_FIELDS.every(function (k) { return e[k] === null; })) nr.push('price');
+    e.notRead = nr.concat(flags).join(',');
+    e.appRead = quickAppRead(rd, it);
+    return e;
+  }
+  // App read of a quick entry: the checked mode's App read plus the mode, where the unit came from, and the text lines
+  // with their boxes (0-1000 in the photo turned by angle, the same frame as the field boxes). When it is longer than the
+  // server keeps (config APP_READ_MAX), parts are dropped in this order, lines first, so the cell always holds valid JSON.
+  function quickAppRead(rd, it) {
+    var o = { v: 2, mode: 'quick', angle: rd.angle || 0, unit: rd.unit || '', unitFrom: rd.unitFrom || '', gallery: !!it.fromGallery,
+              layoutUnknown: !(rd.layout && rd.layout.id), layout: rd.layout || null, fields: rd.fields || null, bars: rd.bars || [],
+              gtin: rd.gtin || '', gtinFrom: rd.gtinFrom || '', cands: rd.cands || [], nameEn: rd.nameEn || '', nameAr: rd.nameAr || '',
+              text: String(rd.text || '').slice(0, 4000), error: rd.error || '',
+              lines: (rd.lines || []).map(function (l) { return { t: l.t, b: l.b }; }) };
+    var s = JSON.stringify(o), max = (window.APP_CONFIG || {}).APP_READ_MAX, drop = ['lines', 'text', 'cands', 'bars', 'layout', 'fields'];
+    while (max && s.length > max && drop.length) { var k = drop.shift(); delete o[k]; o[k + 'Dropped'] = true; s = JSON.stringify(o); }
+    if (max && s.length > max) s = JSON.stringify({ v: 2, mode: 'quick', tooLong: s.length });   // not seen (largest 2,599)
+    return s;
+  }
+  // Keep the screen on while photos wait. The phone lets go of it whenever the app is hidden (each camera shot): asked again.
+  var wake = null, wakeAsking = false;
+  function keepAwake(on) {
+    if (!('wakeLock' in navigator)) return;
+    if (!on) { if (wake) wake.release().catch(function () {}); wake = null; return; }
+    if (wake || wakeAsking || document.hidden) return;
+    wakeAsking = true;
+    navigator.wakeLock.request('screen').then(function (w) {
+      wakeAsking = false;
+      if (!quickWaiting()) { w.release().catch(function () {}); return; }
+      wake = w; w.addEventListener('release', function () { if (wake === w) wake = null; });
+    }).catch(function () { wakeAsking = false; });
+  }
+  document.addEventListener('visibilitychange', function () {
+    // only while photos wait: an empty pass here could reload into a new version just as the camera hands back its photo
+    if (document.hidden || !quickWaiting()) return;
+    keepAwake(true);
+    quickLoop();                                          // also restarts a loop that stopped on an error
+  });
+  function renderQuick() {
+    if (!QUICK_UI) return;
+    var lines = [], wait = Math.max(0, quick.count - (quick.now ? 1 : 0));
+    $('modeQuick').disabled = $('modeChecked').disabled = quickWaiting();
+    if (quick.now) lines.push('<span class="spin"></span> جارٍ قراءة الصورة (صُوّرت ' + new Date(quick.now.capturedAt).toLocaleTimeString() + ')');
+    lines.push('⏳ بانتظار القراءة: ' + wait);
+    lines.push('✔ قُرئت وحُفظت للإرسال: ' + quick.saved);
+    if (quickWaiting() && !quick.stopped) lines.push('أبقِ التطبيق مفتوحاً حتى تنتهي القراءة.');   // stopped: tried again when the app is opened
+    $('quickStatus').innerHTML = lines.join('<br>');
+    $('modeHint').textContent = quickWaiting() ? 'لا يمكن تغيير الوضع حتى تنتهي قراءة الصور.'
+      : quickMode ? 'صوّر الملصقات فقط: يقرؤها التطبيق ويحفظها بدون أسئلة.' : 'تتحقق من كل ملصق ثم تحفظه.';
+  }
+  function applyMode() {
+    if (!QUICK_UI) return;
+    document.body.classList.toggle('quick', quickMode);   // index.html hides the checked-mode form, Save and questions
+    $('modeBox').classList.remove('hidden'); $('quickBox').classList.toggle('hidden', !quickMode);
+    $('modeQuick').classList.toggle('sel', quickMode); $('modeChecked').classList.toggle('sel', !quickMode);
+    renderQuick();
+  }
+  function setMode(q) {
+    if (q === quickMode || quickWaiting()) return;
+    if (q && (formHasData() || batchOn()) && !window.confirm('سيُمسح الإدخال الحالي غير المحفوظ. متابعة؟')) return;
+    if (q) { batch = { files: [], i: 0 }; showBatch(); clearForm(); }
+    quickMode = q; LS.set('quickMode', q); applyMode();
+  }
+  if (QUICK_UI) {
+    $('modeQuick').addEventListener('click', function () { setMode(true); });
+    $('modeChecked').addEventListener('click', function () { setMode(false); });
+    $('quickFile').addEventListener('change', function () {
+      var fs = Array.prototype.slice.call(this.files || []); this.value = '';
+      quickAdd(fs, false);
+    });
   }
 
   // ---------- Install prompts ----------
@@ -2329,9 +2576,12 @@
   // A new version took over while an older one was running: switch to it now if no entry is under way, else when the
   // form is next cleared after a save
   var reloadPending = false;
+  // no entry under way, no quick photo waiting, and in quick mode not while hidden (the camera may be open: its photo
+  // would be lost); quick mode then switches when its photos are done (quickIdle)
+  function canReload() { return !cur.barcodePhoto && !cur.pricePhoto && !$('barcodeVal').value && !batchOn() && !quickWaiting() && !(quickMode && document.hidden); }
   if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
     navigator.serviceWorker.addEventListener('controllerchange', function () {
-      if (!cur.barcodePhoto && !cur.pricePhoto && !$('barcodeVal').value && !batchOn()) location.reload(); else reloadPending = true;
+      if (canReload()) location.reload(); else reloadPending = true;
     });
   }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
@@ -2341,8 +2591,11 @@
   setInterval(sync, 60000);
 
   refreshNet(); renderShops(); loadShops(); loadLayouts(); showView(); loadRejected(); refreshBarcodeCard(); sync();
+  applyMode(); quickLoop();                                 // quick photos left when the app was closed are read now
 
   // exposed for automated tests only
   window.__ps = { tagAngle: tagAngle, turnCanvas: turnCanvas, findBars: findBars, decodeBox: decodeBox, tagBox: tagBox, readTagBars: readTagBars,detectLayout: detectLayout, productGtin: productGtin, extractNames: extractNames, predictFields: predictFields, fieldState: fieldState, parseWords: parseWords, rankCandidates: rankCandidates, validGtin: validGtin, normalize: normalize,
-                  decodeBarcode: decodeBarcode, warmOcr: warmOcr, prepForOcr: prepForOcr, queue: queue, warmPaddle: warmPaddle, toCanvas: toCanvas, readPriceBlock: readPriceBlock };
+                  decodeBarcode: decodeBarcode, warmOcr: warmOcr, prepForOcr: prepForOcr, queue: queue, warmPaddle: warmPaddle, toCanvas: toCanvas, readPriceBlock: readPriceBlock,
+                  quick: function () { return { mode: quickMode, count: quick.count, busy: quick.busy, saved: quick.saved, reading: quick.now ? quick.now.id : '' }; },
+                  photoStore: photoStore, quickAdd: quickAdd, quickLoop: quickLoop };
 })();
