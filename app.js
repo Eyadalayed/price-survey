@@ -2005,11 +2005,13 @@
   }
   // Our model on the tag in frame (the photo as read; tb = the app's tag box or null): the crop it saw, the top box of
   // each part with its score (0-1000 of the frame, as the text lines), and the price = the tallest decimal number whose
-  // box covers at least model.json "cover" of the price box
+  // box covers at least model.json "cover" of the price box. A tag box with a side under model.json "minTagSide" is not
+  // a tag (a strip): the whole photo is read, as when there is no tag box
   function modelRead(frame, tb, lines) {
     var t0 = Date.now();
     return warmModel().then(function (M) {
       var C = M.cfg, W = frame.naturalWidth || frame.width, H = frame.naturalHeight || frame.height, crop = [0, 0, W, H];
+      if (tb && Math.min(tb[2] - tb[0], tb[3] - tb[1]) < C.minTagSide) tb = null;
       if (tb) {
         var x0 = tb[0] / 1000 * W, y0 = tb[1] / 1000 * H, x1 = tb[2] / 1000 * W, y1 = tb[3] / 1000 * H, tw = x1 - x0, th = y1 - y0;
         crop = [Math.floor(Math.max(0, x0 - C.margin * tw)), Math.floor(Math.max(0, y0 - C.margin * th)),
