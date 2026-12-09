@@ -106,8 +106,23 @@
   };
   var rejected = [];   // queued entries the server refused; kept in memory so the ⏳ count needs no full read
 
+  // Background Sync (Chrome): while the app is hidden, the service worker sends the waiting entries (sw.js 'sync'),
+  // also after Chrome freezes the page. handed = set up, so this page starts no new send while hidden.
+  var handed = false;
+  function bgSync() {
+    if (!navigator.serviceWorker || !navigator.serviceWorker.controller || !('SyncManager' in window)) return;
+    navigator.serviceWorker.ready.then(function (r) { return r.sync.register('send'); })
+      .then(function () { handed = true; }, function () { handed = false; });
+  }
+  // One sender per entry, this page or the service worker: an entry the other is sending is skipped here
+  function oneSender(id, fn) {
+    return navigator.locks ? navigator.locks.request('ps-send-' + id, { ifAvailable: true }, function (l) { return l ? fn() : null; }) : fn();
+  }
+
   var syncing = false;
   function sync() {
+    if (!document.hidden) handed = false;                    // shown: this page sends; hidden again: set up anew
+    else if (API_OK) bgSync();
     if (syncing || !API_OK || !navigator.onLine) return Promise.resolve();
     syncing = true;
     var items = [];                                          // id and time only: each entry is read just before it is sent
@@ -115,16 +130,21 @@
       items.sort(function (a, b) { return a.capturedAt < b.capturedAt ? -1 : 1; });
       var sent = 0, refused = 0;
       return items.reduce(function (p, ref) {
-        return p.then(function () { return queue.get(ref.id); }).then(function (item) {
-          if (!item) return;                                 // gone meanwhile (e.g. sent by another open copy of the app)
-          return api({ action: 'submit', entry: item }).then(function (res) {
-            if (res && res.ok) { sent++; return queue.del(item.id); }
-            // a quick entry is refused only by a server not yet updated for quick mode: sent again later
-            if (res && REJECT_MSG.hasOwnProperty(res.error) && item.mode !== 'quick') {
-              item.rejected = { error: res.error, at: new Date().toISOString() };
-              return queue.add(item).then(function () { refused++; rejected.push(item); });
-            }
-            console.warn('submit failed, will retry', res);
+        return p.then(function () {
+          if (document.hidden && handed) return;             // hidden: the service worker sends from here
+          return oneSender(ref.id, function () {
+            return queue.get(ref.id).then(function (item) {
+              if (!item) return;                             // gone meanwhile (sent by the service worker or another open copy)
+              return api({ action: 'submit', entry: item }).then(function (res) {
+                if (res && res.ok) { sent++; return queue.del(item.id); }
+                // a quick entry is refused only by a server not yet updated for quick mode: sent again later
+                if (res && REJECT_MSG.hasOwnProperty(res.error) && item.mode !== 'quick') {
+                  item.rejected = { error: res.error, at: new Date().toISOString() };
+                  return queue.add(item).then(function () { refused++; rejected.push(item); });
+                }
+                console.warn('submit failed, will retry', res);
+              });
+            });
           });
         });
       }, Promise.resolve()).then(function () {
@@ -2587,7 +2607,7 @@
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
   window.addEventListener('online', function () { refreshNet(); sync(); loadShops(); loadLayouts(); osmLookup(); });
   window.addEventListener('offline', refreshNet);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) sync(); });
+  document.addEventListener('visibilitychange', function () { sync(); });   // shown: send now; hidden: the service worker sends (bgSync)
   setInterval(sync, 60000);
 
   refreshNet(); renderShops(); loadShops(); loadLayouts(); showView(); loadRejected(); refreshBarcodeCard(); sync();
