@@ -634,7 +634,7 @@
   });
   $('askPhoto').addEventListener('click', function () {        // a barcode photo; the next question waits behind the camera
     $('askModal').classList.add('hidden');
-    $(cur.fromGallery ? 'barcodeGalleryFile' : 'barcodeFile').click();
+    if (cur.fromGallery) $('barcodeGalleryFile').click(); else openCamera('barcodeFile');
     askDone('barcode');
   });
   Array.prototype.forEach.call(document.querySelectorAll('#askUnit .tgt'), function (b) {
@@ -1809,7 +1809,7 @@
     });
   }
 
-  $('priceBtn').addEventListener('click', function () { if (quickMode) return quickPick('quickFile'); $('priceFile').click(); });
+  $('priceBtn').addEventListener('click', function () { if (quickMode) return quickPick('quickFile'); openCamera('priceFile'); });
   // Tag photos picked from the gallery (one or more): read one at a time; the collector checks the fields and saves, then
   // the next photo opens. Each goes through the same reading as a camera photo (fed to the priceFile input).
   var batch = { files: [], i: 0 }, galleryFeed = false;
@@ -2390,7 +2390,7 @@
       priceUnit: cur.skipped.unit ? 'skipped' : cur.unit,
       priceBundle: pval('priceBundle'),
       skipped: ASK_ORDER.filter(function (k) { return cur.skipped[k] && stillEmpty(k); }).join(','),   // given later: not skipped
-      appRead: JSON.stringify({ v: 2, reader: cur.read.model ? 'model' : (cur.read.reader || ''), model: cur.read.model || null, src: cur.read.model ? READ_SRC : null, angle: cur.read.angle || 0, unit: cur.read.unit || '', gallery: !!cur.fromGallery, layoutUnknown: !!cur.read.layoutUnknown, layout: cur.read.layout || null, fields: cur.read.fields || null, bars: cur.read.bars || [], gtin: cur.read.gtin || '',
+      appRead: JSON.stringify({ v: 2, camMiss: takeCamMiss(), reader: cur.read.model ? 'model' : (cur.read.reader || ''), model: cur.read.model || null, src: cur.read.model ? READ_SRC : null, angle: cur.read.angle || 0, unit: cur.read.unit || '', gallery: !!cur.fromGallery, layoutUnknown: !!cur.read.layoutUnknown, layout: cur.read.layout || null, fields: cur.read.fields || null, bars: cur.read.bars || [], gtin: cur.read.gtin || '',
                                 gtinFrom: cur.read.gtinFrom || '', cands: cur.read.cands || [], nameEn: cur.read.nameEn || '',
                                 nameAr: cur.read.nameAr || '', text: String(cur.read.text || '').slice(0, 4000) }),
       capturedAt: (cur.fromGallery && cur.photoTime ? new Date(cur.photoTime) : new Date()).toISOString(),   // a gallery photo: when it was taken
@@ -2483,8 +2483,7 @@
     if (!currentShop()) { msg('quickMsg', 'اختر المتجر أولاً، ثم صوّر.', 'err'); toast('اختر المتجر أولاً'); return; }
     quick.pick = { shop: currentShop(), osm: cur.osm };   // kept: the shop list can be rebuilt while the camera is open (loadShops)
     msg('quickMsg', '');
-    if (id === 'quickFile') refreshLocation();
-    $(id).click();
+    if (id === 'quickFile') { refreshLocation(); openCamera(id); } else $(id).click();
   }
   // New photos: stored at once with the shop, collector, time and place of the shot (gallery: the photo's own time, no place)
   function quickAdd(files, fromGallery) {
@@ -2605,7 +2604,7 @@
   // with their boxes (0-1000 in the photo turned by angle, the same frame as the field boxes). When it is longer than the
   // server keeps (config APP_READ_MAX), parts are dropped in this order, lines first, so the cell always holds valid JSON.
   function quickAppRead(rd, it) {
-    var o = { v: 2, mode: 'quick', reader: 'model', model: rd.model || null, src: READ_SRC,
+    var o = { v: 2, mode: 'quick', camMiss: takeCamMiss(), reader: 'model', model: rd.model || null, src: READ_SRC,
               angle: rd.angle || 0, unit: rd.unit || '', unitFrom: rd.unitFrom || '', gallery: !!it.fromGallery,
               layoutUnknown: !(rd.layout && rd.layout.id), layout: rd.layout || null, fields: rd.fields || null, bars: rd.bars || [],
               gtin: rd.gtin || '', gtinFrom: rd.gtinFrom || '', cands: rd.cands || [], nameEn: rd.nameEn || '', nameAr: rd.nameAr || '',
@@ -2668,6 +2667,40 @@
       quickAdd(fs, false);
     });
   }
+
+  // ---------- Camera: a photo that does not come back ----------
+  // The camera buttons open the phone's camera app. Sometimes no photo comes back to the app (the user's phone,
+  // 2026-12-09: OK pressed in the camera, the app stayed silent). When the app is back on screen and no photo arrived
+  // within config CAMERA_WAIT_MS, or the phone says the camera closed with no photo ('cancel', or an empty pick), the
+  // collector is told to take it again and the miss is kept (LS camMiss: time, camera, how); the next entry's App read
+  // carries the misses kept so far. A photo that arrives after the message marks that miss late.
+  var camWait = null, camLast = null;
+  var CAM_MSG = { quickFile: 'quickMsg', priceFile: 'priceMsg', barcodeFile: 'barcodeMsg' };   // camera input -> its message
+  function openCamera(id) { camWait = { id: id }; camLast = null; $(id).click(); }
+  function camMiss(w, how) {
+    if (camWait !== w) return;                            // the photo came, or this wait was replaced
+    camWait = null; camLast = w;
+    var m = LS.get('camMiss', []); m.push({ t: new Date().toISOString(), cam: w.id, how: how }); LS.set('camMiss', m);
+    msg(CAM_MSG[w.id], 'لم تصل الصورة من الكاميرا — صوّرها مرة أخرى.', 'err'); toast('لم تصل الصورة — صوّرها مرة أخرى');
+  }
+  Object.keys(CAM_MSG).forEach(function (id) {
+    // capture: runs before the input's own handler empties it
+    $(id).addEventListener('change', function () {
+      var got = !!(this.files && this.files.length);
+      if (camWait && camWait.id === id) { if (got) camWait = null; else camMiss(camWait, 'empty'); }
+      else if (got && camLast && camLast.id === id) {
+        var m = LS.get('camMiss', []); if (m.length) { m[m.length - 1].late = true; LS.set('camMiss', m); }
+        camLast = null;
+      }
+    }, true);
+    $(id).addEventListener('cancel', function () { if (camWait && camWait.id === id) camMiss(camWait, 'cancel'); });
+  });
+  document.addEventListener('visibilitychange', function () {
+    var w = camWait;
+    if (w && !document.hidden) setTimeout(function () { camMiss(w, 'none'); }, (window.APP_CONFIG || {}).CAMERA_WAIT_MS);
+  });
+  // The misses kept so far, for an entry's App read (undefined = none); the next entry carries them, so they are cleared
+  function takeCamMiss() { var m = LS.get('camMiss', []); if (!m.length) return undefined; LS.set('camMiss', []); return m; }
 
   // ---------- Install prompts ----------
   var isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);

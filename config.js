@@ -18,3 +18,6 @@ window.APP_CONFIG.QUICK_RETRY_MS = 30000;
 window.APP_CONFIG.QUICK_RETRY_MAX = 5;
 // Our tag-parts model: its settings file (names the model file; sw.js stores both for offline use).
 window.APP_CONFIG.MODEL = 'vendor/model/model.json';
+// Camera: back from the phone's camera app with no photo after this many ms = the photo did not arrive; the collector
+// is told to take it again and the miss goes in the next entry's App read (camMiss).
+window.APP_CONFIG.CAMERA_WAIT_MS = 5000;
