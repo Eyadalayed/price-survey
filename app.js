@@ -570,7 +570,7 @@
     if (cur.skipped[k] || cur.answered[k]) return false;
     if (k === 'name') return !$('nameEn').value.trim() && !$('nameAr').value.trim();
     if (k === 'barcode') return !$('barcodeVal').value;          // a barcode photo that gave no number still needs one
-    if (k === 'unit') return cur.unit !== 'all' && !cur.unitChosen && (cur.unitDiffers || (cur.read.unitFrom || 'none') === 'none');   // also when the read failed
+    if (k === 'unit') return !cur.unitChosen;                    // the unit is not read (our model reads the price only)
     return priceMissing() || regularMissing();
   }
   function askNext() {
@@ -1962,6 +1962,100 @@
     });
   });
 
+  // ---------- Our model (tag parts: price, regular, barcode, name) ----------
+  // The file config MODEL (vendor/model/model.json) names the model and how it is used. It runs in the PaddleOCR
+  // bundle's onnxruntime, in the same background worker.
+  var modelP = null;
+  function warmModel() {
+    if (modelP) return modelP;
+    var url = new URL((window.APP_CONFIG || {}).MODEL, location.href);
+    var get = function (u, as) { return fetch(u).then(function (r) { if (!r.ok) throw new Error(u + ' ' + r.status); return r[as](); }); };
+    modelP = warmPaddle().then(function () {
+      return Promise.all([import('./' + PADDLE.dir + 'paddle.bundle.mjs'), get(url.href, 'json')]);
+    }).then(function (a) {
+      return get(new URL(a[1].file, url).href, 'arrayBuffer').then(function (buf) {
+        return a[0].ort.InferenceSession.create(new Uint8Array(buf), { executionProviders: ['wasm'] });
+      }).then(function (sess) { return { ort: a[0].ort, sess: sess, cfg: a[1] }; });
+    }).catch(function (e) { console.warn('model init failed', e); modelP = null; throw e; });
+    return modelP;
+  }
+  // Every number on the tag with its box (0-1000), as in the measurement (training/runs/code/numfind.py): each one kept,
+  // and a big whole number + small 2-digit cents to its right joined, with the box around both
+  function modelNumbers(lines) {
+    var items = []; lines.forEach(function (l) { (l.w || []).forEach(function (x) { items.push(x); }); });
+    var nums = [];
+    items.forEach(function (x) {
+      (westernDigits(x.t).replace(/,/g, '.').match(/(?<!\d)\d{1,4} ?\. ?\d{2}(?![\d.])|\d{1,4}\.\d{1,2}(?!\d)|\d{1,4}(?![\d.])/g) || []).forEach(function (m) {
+        m = m.replace(/ /g, ''); var v = parseFloat(m); if (!(v > 0)) return;
+        nums.push({ s: m.indexOf('.') >= 0 ? v.toFixed(2) : String(parseInt(m, 10)), h: x.b[3] - x.b[1], b: x.b });
+      });
+    });
+    items.forEach(function (a) {
+      var ma = westernDigits(a.t).match(/(\d{1,3})\.?\s*$/); if (!ma) return;
+      var ha = a.b[3] - a.b[1];
+      items.forEach(function (c) {
+        if (c === a || !/^\d{2}$/.test(westernDigits(c.t).trim())) return;
+        var hc = c.b[3] - c.b[1], cyc = (c.b[1] + c.b[3]) / 2;
+        if (c.b[0] >= a.b[2] - ha * 0.3 && c.b[0] - a.b[2] < ha * 1.5 && cyc > a.b[1] - ha * 0.2 && cyc < a.b[3] + ha * 0.2 && hc < ha * 0.8)
+          nums.push({ s: (parseInt(ma[1], 10) + parseInt(westernDigits(c.t), 10) / 100).toFixed(2), h: ha,
+                      b: [Math.min(a.b[0], c.b[0]), Math.min(a.b[1], c.b[1]), Math.max(a.b[2], c.b[2]), Math.max(a.b[3], c.b[3])] });
+      });
+    });
+    return nums;
+  }
+  // Our model on the tag in frame (the photo as read; tb = the app's tag box or null): the crop it saw, the top box of
+  // each part with its score (0-1000 of the frame, as the text lines), and the price = the tallest decimal number whose
+  // box covers at least model.json "cover" of the price box
+  function modelRead(frame, tb, lines) {
+    var t0 = Date.now();
+    return warmModel().then(function (M) {
+      var C = M.cfg, W = frame.naturalWidth || frame.width, H = frame.naturalHeight || frame.height, crop = [0, 0, W, H];
+      if (tb) {
+        var x0 = tb[0] / 1000 * W, y0 = tb[1] / 1000 * H, x1 = tb[2] / 1000 * W, y1 = tb[3] / 1000 * H, tw = x1 - x0, th = y1 - y0;
+        crop = [Math.floor(Math.max(0, x0 - C.margin * tw)), Math.floor(Math.max(0, y0 - C.margin * th)),
+                Math.floor(Math.min(W, x1 + C.margin * tw) + 0.999), Math.floor(Math.min(H, y1 + C.margin * th) + 0.999)];
+      }
+      var cw = crop[2] - crop[0], ch = crop[3] - crop[1], s = C.cropSide / Math.max(cw, ch);
+      var a = document.createElement('canvas'); a.width = Math.round(cw * s); a.height = Math.round(ch * s);
+      var ax = a.getContext('2d'); ax.imageSmoothingQuality = 'high';
+      ax.drawImage(frame, crop[0], crop[1], cw, ch, 0, 0, a.width, a.height);
+      var N = C.input, r = Math.min(N / a.height, N / a.width);        // letterbox at the top-left, as in training
+      var b = document.createElement('canvas'); b.width = b.height = N;
+      var bx = b.getContext('2d'); bx.fillStyle = 'rgb(' + C.pad + ',' + C.pad + ',' + C.pad + ')'; bx.fillRect(0, 0, N, N);
+      bx.drawImage(a, 0, 0, Math.floor(a.width * r), Math.floor(a.height * r));
+      var px = bx.getImageData(0, 0, N, N).data, x = new Float32Array(3 * N * N);
+      for (var i = 0; i < N * N; i++) { x[i] = px[i * 4 + 2]; x[N * N + i] = px[i * 4 + 1]; x[2 * N * N + i] = px[i * 4]; }   // B, G, R planes, 0-255
+      var feed = {}; feed[M.sess.inputNames[0]] = new M.ort.Tensor('float32', x, [1, 3, N, N]);
+      return M.sess.run(feed).then(function (out) {
+        // rows: cx, cy, w, h (input px), objectness, part scores; a row's part is its best score; top row per part
+        var o = out[M.sess.outputNames[0]], d = o.data, K = o.dims[2], nc = C.classes.length, top = {};
+        for (var j = 0; j < o.dims[1]; j++) {
+          var p = j * K, c = 0;
+          for (var k = 1; k < nc; k++) if (d[p + 5 + k] > d[p + 5 + c]) c = k;
+          var sc = d[p + 4] * d[p + 5 + c], part = C.classes[c];
+          if (sc >= C.conf && (!top[part] || sc > top[part].s)) top[part] = { s: sc, p: p };
+        }
+        var fx = function (v, o0, L) { return ((v / r) / s + o0) / L * 1000; };   // input px -> 0-1000 of the frame
+        var box = function (p) { return [fx(d[p] - d[p + 2] / 2, crop[0], W), fx(d[p + 1] - d[p + 3] / 2, crop[1], H), fx(d[p] + d[p + 2] / 2, crop[0], W), fx(d[p + 1] + d[p + 3] / 2, crop[1], H)]; };
+        var r1 = function (v) { return Math.round(v * 10) / 10; }, boxes = {};
+        Object.keys(top).forEach(function (k) { boxes[k] = { b: box(top[k].p).map(r1), s: Math.round(top[k].s * 1e4) / 1e4 }; });
+        var pb = top.price ? box(top.price.p) : null, pick = null;
+        if (pb) modelNumbers(lines).forEach(function (n) {
+          var iw = Math.min(n.b[2], pb[2]) - Math.max(n.b[0], pb[0]), ih = Math.min(n.b[3], pb[3]) - Math.max(n.b[1], pb[1]);
+          var inBox = iw > 0 && ih > 0 && iw * ih >= C.cover * (pb[2] - pb[0]) * (pb[3] - pb[1]);
+          if (inBox && n.s.indexOf('.') >= 0 && parseFloat(n.s) < C.numberMax && (!pick || n.h > pick.h)) pick = n;
+        });
+        return { v: C.version, ms: Date.now() - t0, crop: [crop[0] / W, crop[1] / H, crop[2] / W, crop[3] / H].map(function (v) { return r1(v * 1000); }),
+                 wholePhoto: !tb, boxes: boxes, price: pick ? pick.s : '',
+                 how: !pb ? 'no price box' : pick ? 'tallest number covering the price box' : 'no number in the price box' };
+      });
+    });
+  }
+
+  // Where each part of an entry comes from, kept in App read (src)
+  var READ_SRC = { price: 'model', name: 'general reading', barcode: 'general reading', unit: 'not read', regular: 'not read',
+                   fields: 'layout rules, kept for comparison only' };
+
   // The tag reading itself, the same in both modes (PaddleOCR): straighten, bars, text, layout, fields, unit. Fills rd
   // (the read record) and returns {pr, found}; null when alive() turns false (a newer photo replaced this one)
   function paddleTag(img, rd, alive) {
@@ -2050,6 +2144,11 @@
         Object.keys(extra).forEach(function (f) { rd.fields = rd.fields || {}; rd.fields[f] = extra[f]; });
         var pu = !L || !window.PSFields ? { unit: 'piece', from: 'none' } : L.prices === 'all' ? { unit: 'all', from: 'layout' } : window.PSFields.priceUnit(L, rd, LAYOUTS.units, FIELD_HELPERS);
         rd.unit = pu.unit; rd.unitFrom = pu.from;
+        // Our model on the same tag (a model that fails to run leaves its error in the read; the rest is kept)
+        return modelRead(level, rd.tagBox, pr.lines).catch(function (e) { console.warn('model read failed', e); return { error: String(e && e.message || e) }; });
+      }).then(function (m) {
+        if (!m || !alive()) return null;
+        rd.model = m;
         return { pr: pr, found: found };
       });
     });
@@ -2073,19 +2172,17 @@
         cur.twoTags = true;
         msg('priceMsg', '⚠ يبدو أن الصورة تحتوي على ملصقين لمنتجين مختلفين. أعد تصوير ملصق المنتج المطلوب فقط.', 'err');
       } else {
-        if (rd.fields) fillFromFields(rd.fields);
-        else {
-          if (pr.nameEn && !cur.nameEdited.en) { $('nameEn').value = pr.nameEn; $('nameEn').classList.add('fill'); }
-          if (pr.nameAr && !cur.nameEdited.ar) { $('nameAr').value = pr.nameAr; $('nameAr').classList.add('fill'); }
-          if (rd.gtin && cur.barcodeSource !== 'photo' && cur.barcodeSource !== 'typed') setBarcode(rd.gtin, 'tag');
-        }
-        var known = !!(rd.layout && rd.layout.id);
-        if (!known) {                                              // no layout for this tag yet: keep the full photo so it can be added
+        // our model reads the price; name and barcode come from the general reading (READ_SRC), not the layout rules
+        if (pr.nameEn && !cur.nameEdited.en) { $('nameEn').value = pr.nameEn; $('nameEn').classList.add('fill'); }
+        if (pr.nameAr && !cur.nameEdited.ar) { $('nameAr').value = pr.nameAr; $('nameAr').classList.add('fill'); }
+        if (rd.gtin && cur.barcodeSource !== 'photo' && cur.barcodeSource !== 'typed') setBarcode(rd.gtin, 'tag');
+        var mp = rd.model && rd.model.price, pf = cur.unit === 'all' ? 'pricePiece' : UNIT_FIELD[cur.unit];
+        if (mp && !$(pf).value) { $(pf).value = mp; $(pf).classList.add('fill'); $(pf).classList.add('auto'); cur.input[pf] = 'auto'; cur.auto[pf] = mp; onPriceChange(); }
+        if (!(rd.layout && rd.layout.id)) {                       // no layout for this tag: keep the full photo (for layouts and for teaching our model)
           rd.layoutUnknown = true;
           var fr = new FileReader(); fr.onload = function () { if (cur.ocrToken === token) cur.pricePhoto = fr.result; }; fr.readAsDataURL(file);
         }
-        msg('priceMsg', !known ? 'لا يوجد قالب معروف لهذا الملصق بعد. ستُرسل صورته بدقتها الكاملة لإضافة قالبه قريباً — أدخل البيانات يدوياً وتحقق منها.'
-          : rd.fields ? 'تمت القراءة وتعبئة الحقول تلقائياً — تحقق منها قبل الحفظ.' : 'تمت القراءة. تحقق من الأسعار بالأسفل.', known ? 'ok' : 'warn');
+        msg('priceMsg', mp ? 'قرأ نموذجنا السعر — تحقق منه ومن باقي الحقول قبل الحفظ.' : 'لم يجد نموذجنا السعر في هذه الصورة — اكتب الأسعار يدوياً.', mp ? 'ok' : 'warn');
       }
       $('nameHint').textContent = ($('nameEn').value || $('nameAr').value) ? 'تحقق من الاسم وصحّحه إذا لزم' : 'لم يُقرأ اسم — يمكن كتابته (اختياري)';
       cur.reading = false; askNext();
@@ -2291,7 +2388,7 @@
       priceUnit: cur.skipped.unit ? 'skipped' : cur.unit,
       priceBundle: pval('priceBundle'),
       skipped: ASK_ORDER.filter(function (k) { return cur.skipped[k] && stillEmpty(k); }).join(','),   // given later: not skipped
-      appRead: JSON.stringify({ v: 2, angle: cur.read.angle || 0, unit: cur.read.unit || '', gallery: !!cur.fromGallery, layoutUnknown: !!cur.read.layoutUnknown, layout: cur.read.layout || null, fields: cur.read.fields || null, bars: cur.read.bars || [], gtin: cur.read.gtin || '',
+      appRead: JSON.stringify({ v: 2, reader: cur.read.model ? 'model' : (cur.read.reader || ''), model: cur.read.model || null, src: cur.read.model ? READ_SRC : null, angle: cur.read.angle || 0, unit: cur.read.unit || '', gallery: !!cur.fromGallery, layoutUnknown: !!cur.read.layoutUnknown, layout: cur.read.layout || null, fields: cur.read.fields || null, bars: cur.read.bars || [], gtin: cur.read.gtin || '',
                                 gtinFrom: cur.read.gtinFrom || '', cands: cur.read.cands || [], nameEn: cur.read.nameEn || '',
                                 nameAr: cur.read.nameAr || '', text: String(cur.read.text || '').slice(0, 4000) }),
       capturedAt: (cur.fromGallery && cur.photoTime ? new Date(cur.photoTime) : new Date()).toISOString(),   // a gallery photo: when it was taken
@@ -2410,11 +2507,11 @@
       msg('quickMsg', 'تعذر حفظ الصورة على الجهاز. صوّرها مرة أخرى.', 'err');
     });
   }
-  // The reader is ready: layouts.json (fetched again if it failed), fields.js and PaddleOCR. If not, the photos stay stored
+  // The reader is ready: layouts.json (fetched again if it failed), fields.js, PaddleOCR and our model. If not, the photos stay stored
   function quickReady() {
     return layoutsP.then(function () { if (!LAYOUTS) layoutsP = fetchLayouts(); return layoutsP; }).then(function () {
       if (!LAYOUTS || !window.PSFields) throw new Error('layouts.json or fields.js not loaded');
-      return warmPaddle();
+      return warmModel();
     });
   }
   // One stored photo at a time, oldest first. A new photo only joins the store: it never stops or changes the read under way.
@@ -2478,29 +2575,26 @@
       return quickEntry(it, rd, photo, flags);
     });
   }
-  // The entry exactly as read, with none of the form's checks: names, barcode and prices where the checked mode puts them
-  // right after the read. notRead = what the app did not read, then what went wrong.
+  // The entry exactly as read, with none of the form's checks. The price is our model's (Price piece: the unit is not
+  // read); names and barcode come from the general reading (READ_SRC); nothing comes from the layout rules (their
+  // reading stays in App read, fields). notRead = what the app did not read, then what went wrong.
   function quickEntry(it, rd, photo, flags) {
-    var f = rd.fields, val = function (k) { return f && f[k] && f[k].value ? f[k].value : ''; };
-    var num = function (v) { return v === '' ? null : /^\d+(\.\d+)?$/.test(v) ? parseFloat(v) : v; };   // a number; other text kept as read
-    var unitRead = !!rd.unitFrom && rd.unitFrom !== 'none', bars = val('bars');
+    var md = rd.model || {};
     var e = { id: it.id, mode: 'quick', collector: it.collector, shop: it.shop, osmId: it.osmId, osmName: it.osmName,
               capturedAt: it.capturedAt, lat: it.lat, lng: it.lng, accuracy: it.accuracy, fromGallery: it.fromGallery,
-              nameEn: f ? val('nameEn') : (rd.nameEn || ''), nameAr: f ? val('nameAr') : (rd.nameAr || ''),
-              barcode: f ? val('barcode') || (bars && productGtin(bars) ? bars : '') : (rd.gtin || ''),
-              pricePiece: null, pricePack: null, priceCarton: null, priceBundle: null,
-              priceBefore: num(val('regular')), offerQty: num(val('qty')), offerUntil: '', membersOnly: '', regularBasis: '',   // not read in quick mode: blank
-              priceUnit: unitRead ? rd.unit : '', priceInput: 'auto', skipped: '', layout: [], layoutId: rd.layout ? rd.layout.id : '',
+              nameEn: rd.nameEn || '', nameAr: rd.nameAr || '', barcode: rd.gtin || '',
+              pricePiece: md.price ? parseFloat(md.price) : null, pricePack: null, priceCarton: null, priceBundle: null,
+              priceBefore: null, offerQty: null, offerUntil: '', membersOnly: '', regularBasis: '',   // not read: blank
+              priceUnit: '', priceInput: 'auto', skipped: '', layout: [], layoutId: rd.layout ? rd.layout.id : '',
               barcodePhoto: null, pricePhoto: photo,
-              appVersion: window.APP_VERSION, reader: 'rules' };     // reader: 'rules' = layout rules over PaddleOCR ('model' later)
-    e[rd.unit === 'all' || !UNIT_FIELD[rd.unit] ? 'pricePiece' : UNIT_FIELD[rd.unit]] = num(val('price'));
-    if (rd.unit === 'all') { e.pricePack = num(val('pack')); e.priceCarton = num(val('carton')); }
+              appVersion: window.APP_VERSION, reader: 'model' };     // reader: 'model' = our model finds the price on the PaddleOCR text
     e.barcodeSource = e.barcode ? 'tag' : '';
     var nr = [];
     if (!e.nameEn && !e.nameAr) nr.push('name');
     if (!e.barcode) nr.push('barcode');
-    if (!unitRead) nr.push('unit');
-    if (SALE_FIELDS.every(function (k) { return e[k] === null; })) nr.push('price');
+    nr.push('unit');
+    if (e.pricePiece === null) nr.push('price');
+    if (md.error) flags.push('model_failed');
     e.notRead = nr.concat(flags).join(',');
     e.appRead = quickAppRead(rd, it);
     return e;
@@ -2509,7 +2603,8 @@
   // with their boxes (0-1000 in the photo turned by angle, the same frame as the field boxes). When it is longer than the
   // server keeps (config APP_READ_MAX), parts are dropped in this order, lines first, so the cell always holds valid JSON.
   function quickAppRead(rd, it) {
-    var o = { v: 2, mode: 'quick', angle: rd.angle || 0, unit: rd.unit || '', unitFrom: rd.unitFrom || '', gallery: !!it.fromGallery,
+    var o = { v: 2, mode: 'quick', reader: 'model', model: rd.model || null, src: READ_SRC,
+              angle: rd.angle || 0, unit: rd.unit || '', unitFrom: rd.unitFrom || '', gallery: !!it.fromGallery,
               layoutUnknown: !(rd.layout && rd.layout.id), layout: rd.layout || null, fields: rd.fields || null, bars: rd.bars || [],
               gtin: rd.gtin || '', gtinFrom: rd.gtinFrom || '', cands: rd.cands || [], nameEn: rd.nameEn || '', nameAr: rd.nameAr || '',
               text: String(rd.text || '').slice(0, 4000), error: rd.error || '',

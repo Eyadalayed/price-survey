@@ -16,3 +16,5 @@ window.APP_CONFIG.APP_READ_MAX = 45000;
 // it is tried again when the app is opened or shown again.
 window.APP_CONFIG.QUICK_RETRY_MS = 30000;
 window.APP_CONFIG.QUICK_RETRY_MAX = 5;
+// Our tag-parts model: its settings file (names the model file; sw.js stores both for offline use).
+window.APP_CONFIG.MODEL = 'vendor/model/model.json';

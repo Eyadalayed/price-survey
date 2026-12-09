@@ -11,7 +11,8 @@ var ASSETS = [
   'vendor/zxing.min.js', 'vendor/tesseract.min.js',
   'fields.js', 'vendor/paddle/paddle.bundle.mjs', 'vendor/paddle/ort-wasm-simd-threaded.mjs', 'vendor/paddle/ort-wasm-simd-threaded.wasm',
   'vendor/paddle/models/PP-OCRv6_small_det.ort', 'vendor/paddle/models/PP-OCRv6_small_rec.ort', 'vendor/paddle/models/ppocrv6_dict.txt',
-  'vendor/paddle/models/arabic_PP-OCRv5_mobile_rec_infer.onnx', 'vendor/paddle/models/ppocrv5_arabic_dict.txt'
+  'vendor/paddle/models/arabic_PP-OCRv5_mobile_rec_infer.onnx', 'vendor/paddle/models/ppocrv5_arabic_dict.txt',
+  'vendor/model/model.json', 'vendor/model/tag-parts-all91-2026-12-08.onnx'   // our model (config MODEL; file named in model.json)
 ];
 
 self.addEventListener('install', function (e) {

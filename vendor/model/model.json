@@ -1,0 +1,13 @@
+{
+  "_about": "Our tag-parts model (YOLOX-Nano, 4 parts) and how the app uses it. Exported from training/runs/control/all/latest_ckpt.pth (trained 2026-12-08 on the 91 sample photos; recipe training/runs/recipe.json) by training/runs/code/export_onnx.py, opset 11. Crop: the app's tag box + margin per side (whole photo when no tag box), scaled to cropSide (longest side), then letterboxed to input at the top-left, pad grey, BGR 0-255. Price: the tallest decimal number below numberMax whose box covers at least cover of the top price box.",
+  "version": "all91-2026-12-08",
+  "file": "tag-parts-all91-2026-12-08.onnx",
+  "classes": ["price", "regular", "barcode", "name"],
+  "input": 416,
+  "cropSide": 640,
+  "margin": 0.10,
+  "pad": 114,
+  "conf": 0.001,
+  "cover": 0.5,
+  "numberMax": 1000
+}
